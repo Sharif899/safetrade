@@ -304,27 +304,49 @@ def _complete_stuck_payment(
     """Complete a payment that is stuck ongoing. When Pi already
     has a blockchain transaction linked to it, complete with
     that transaction; Pi refuses a completion with a different
-    one. The linked transaction is read from Pi itself, then
-    from the public ledger (Pi links the earliest transaction
-    it sees), and only when neither reports one is a fresh
-    transaction submitted. Raises ValueError when completion
-    fails."""
-    txid = linked_txid or _linked_txid(base, headers, payment_id)
-    if txid is None:
-        txid = _earliest_linked_txid(from_address, to_address, amount, net)
-    if txid is None:
-        txid = _submit_on_chain(
-            payment_id, to_address, amount, memo, seed, net
+    one. Pi links the earliest transaction it sees, so the
+    public ledger is tried first, then Pi's own payment
+    record, then the transaction in the refusal, and only
+    when none of those reports one is a fresh transaction
+    submitted. Each candidate is tried in turn; a refusal
+    that says the payment is already linked to a different
+    transaction moves on to the next candidate. Raises
+    ValueError when every candidate fails."""
+    candidates: list[str] = []
+    if linked_txid:
+        candidates.append(linked_txid)
+    earliest = _earliest_linked_txid(from_address, to_address, amount, net)
+    if earliest and earliest not in candidates:
+        candidates.append(earliest)
+    recorded = _linked_txid(base, headers, payment_id)
+    if recorded and recorded not in candidates:
+        candidates.append(recorded)
+    if not candidates:
+        candidates.append(
+            _submit_on_chain(
+                payment_id, to_address, amount, memo, seed, net
+            )
         )
     complete_url = f"{base}/v2/payments/{payment_id}/complete"
-    with httpx.Client(timeout=20) as client:
-        done = client.post(complete_url, headers=headers, json={"txid": txid})
-    if done.status_code not in (200, 201):
-        detail = done.text[:300]
-        raise ValueError(
-            f"could not complete stuck payment {payment_id}: "
-            f"{done.status_code} {detail}"
-        )
+    last_error = ""
+    for txid in candidates:
+        with httpx.Client(timeout=20) as client:
+            done = client.post(
+                complete_url, headers=headers, json={"txid": txid}
+            )
+        if done.status_code in (200, 201):
+            return
+        last_error = done.text[:300]
+        try:
+            err = done.json()
+        except ValueError:
+            err = {}
+        if err.get("verification_error") != "payment_already_linked_with_a_tx":
+            break
+    raise ValueError(
+        f"could not complete stuck payment {payment_id}: "
+        f"{last_error}"
+    )
 
 
 def _complete_all_incomplete(
