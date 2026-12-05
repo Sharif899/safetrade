@@ -126,11 +126,11 @@ def create_app_payment(
     the server wallet is not configured or the payment fails.
 
     This is the only way Pi leaves escrow, and it runs on the server.
-    The Platform API host follows the network: Testnet uses
-    api.testnet.minepi.com, Mainnet uses api.minepi.com. The
-    optional arguments let the Testnet payment flow use Testnet
-    credentials; the Mainnet escrow path uses the defaults and is
-    unchanged.
+    The Platform API host is api.minepi.com for both Testnet and
+    Mainnet; the API key selects the environment. Only the Stellar
+    Horizon differs by network. The optional arguments let the
+    Testnet payment flow use Testnet credentials; the Mainnet
+    escrow path uses the defaults and is unchanged.
 
     The recipient is identified by their app-specific uid when the
     server knows it (a user who signed in). Pi's authenticate does
@@ -149,7 +149,7 @@ def create_app_payment(
         raise ValueError("Pi wallet seed not configured")
     if amount <= 0:
         raise ValueError("amount must be more than 0 Pi")
-    base = _platform_base(net)
+    base = PI_API_BASE
     # Step 1: create the payment on the Pi Platform API. The
     # recipient is identified by their app-specific uid, which is
     # all the server needs. Pi's authenticate does NOT hand the
@@ -158,6 +158,9 @@ def create_app_payment(
     # address and returns it as to_address in the payment record.
     # That is the address the Stellar transaction goes to, so the
     # server never needs the wallet address from sign-in at all.
+    # The Platform API host is api.minepi.com for both networks;
+    # the API key selects Testnet or Mainnet. Only the Stellar
+    # Horizon differs by network.
     url = f"{base}/v2/payments"
     body = {
         "payment": {
