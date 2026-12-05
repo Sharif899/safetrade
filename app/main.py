@@ -39,8 +39,8 @@ VALIDATION_KEY = os.environ.get("PI_VALIDATION_KEY", "")
 # Testnet credentials, for the five app to user payments that unlock
 # a Production wallet. These are the STAGING app's own key and wallet
 # seed, set in Vercel as Secrets. They are never Mainnet credentials,
-# and this endpoint refuses to run on Mainnet. The Platform API base
-# is api.minepi.com for both networks; the key selects Testnet.
+# and this endpoint refuses to run on Mainnet. The Testnet Platform
+# API lives on api.testnet.minepi.com, not on the Mainnet host.
 TESTNET_API_KEY = os.environ.get("PI_TESTNET_API_KEY", "")
 TESTNET_WALLET_SEED = os.environ.get("PI_TESTNET_WALLET_SEED", "")
 
@@ -107,14 +107,30 @@ app.add_middleware(_SecurityHeaders)
 
 def _actor(authorization: str | None) -> str:
     """Verify a Pi access token and return the username. The token
-    arrives as 'Bearer <token>'."""
+    arrives as 'Bearer <token>'. A token from the Sandbox is a
+    Testnet token and is verified on the Testnet host; a token
+    from the Production app is verified on the Mainnet host. Try
+    Mainnet first, then Testnet, so either sign-in works."""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="sign in with Pi first")
     token = authorization[len("Bearer ") :].strip()
-    try:
-        return pi_payments.get_username(token)
-    except ValueError as exc:
-        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    for network in (None, "testnet"):
+        try:
+            return pi_payments.get_username(token, network=network)
+        except ValueError:
+            continue
+    raise HTTPException(status_code=401, detail="invalid Pi access token")
+
+
+def _verify_token(token: str) -> dict:
+    """Verify a Pi access token on either host and return the
+    uid and username. Tries Mainnet first, then Testnet."""
+    for network in (None, "testnet"):
+        try:
+            return pi_payments.get_me(token, network=network)
+        except ValueError:
+            continue
+    raise ValueError("invalid Pi access token")
 
 
 class ListingIn(BaseModel):
@@ -185,7 +201,7 @@ async def api_register(
         raise HTTPException(status_code=401, detail="sign in with Pi first")
     token = authorization[len("Bearer ") :].strip()
     try:
-        me = pi_payments.get_me(token)
+        me = _verify_token(token)
         record = users.register_user(
             me["uid"], me["username"], body.wallet_address
         )

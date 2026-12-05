@@ -29,21 +29,40 @@ PI_API_KEY = os.environ.get("PI_NETWORK_API_KEY", "")
 PI_WALLET_SEED = os.environ.get("PI_WALLET_SEED", "")
 PI_APP_WALLET = os.environ.get("PI_APP_WALLET", "")
 PI_NETWORK = os.environ.get("PI_NETWORK", "mainnet")
+# The Testnet Platform API lives on the Testnet host, not the
+# Mainnet host. The Testnet Horizon and the Testnet Platform API
+# share api.testnet.minepi.com; the Mainnet pair share
+# api.minepi.com. Using the Mainnet host with a Testnet key or a
+# Testnet token returns 404, which is why the first Testnet
+# payments and the sign-in registration both failed.
+TESTNET_API_BASE = os.environ.get(
+    "PI_TESTNET_API_BASE", "https://api.testnet.minepi.com"
+)
+MAINNET_HORIZON = "https://api.minepi.com"
+TESTNET_HORIZON = "https://api.testnet.minepi.com"
 
 
 def _headers() -> dict:
     return {"Authorization": f"Key {PI_API_KEY}"}
 
 
-def get_me(access_token: str) -> dict:
+def _platform_base(network: str | None) -> str:
+    return TESTNET_API_BASE if network == "testnet" else PI_API_BASE
+
+
+def _horizon(network: str | None) -> str:
+    return TESTNET_HORIZON if network == "testnet" else MAINNET_HORIZON
+
+
+def get_me(access_token: str, network: str | None = None) -> dict:
     """Verify a Pi user access token against the Platform API and
     return their app-specific uid and username. The Platform API
-    base is api.minepi.com for both Testnet and Mainnet; the API key
-    is what selects the environment. Raises ValueError when the
-    token is not valid."""
+    host follows the network: Testnet tokens are verified on the
+    Testnet host, Mainnet tokens on the Mainnet host. Raises
+    ValueError when the token is not valid."""
     if not access_token:
         raise ValueError("missing access token")
-    url = f"{PI_API_BASE}/v2/me"
+    url = f"{_platform_base(network)}/v2/me"
     with httpx.Client(timeout=15) as client:
         reply = client.get(url, headers={"Authorization": f"Bearer {access_token}"})
     if reply.status_code != 200:
@@ -56,10 +75,10 @@ def get_me(access_token: str) -> dict:
     return {"uid": str(uid), "username": str(username)}
 
 
-def get_username(access_token: str) -> str:
+def get_username(access_token: str, network: str | None = None) -> str:
     """Verify a Pi user access token and return the Pi username.
     Raises ValueError when the token is not valid."""
-    return get_me(access_token)["username"]
+    return get_me(access_token, network=network)["username"]
 
 
 def verify_user_payment(
@@ -107,11 +126,11 @@ def create_app_payment(
     the server wallet is not configured or the payment fails.
 
     This is the only way Pi leaves escrow, and it runs on the server.
-    The Platform API base is api.minepi.com for both Testnet and
-    Mainnet; the API key is what selects the environment. Only the
-    Stellar Horizon differs by network. The optional arguments let
-    the Testnet payment flow use Testnet credentials; the Mainnet
-    escrow path uses the defaults and is unchanged.
+    The Platform API host follows the network: Testnet uses
+    api.testnet.minepi.com, Mainnet uses api.minepi.com. The
+    optional arguments let the Testnet payment flow use Testnet
+    credentials; the Mainnet escrow path uses the defaults and is
+    unchanged.
 
     The recipient is identified by their app-specific uid when the
     server knows it (a user who signed in). When only a wallet
@@ -128,8 +147,9 @@ def create_app_payment(
         raise ValueError("Pi wallet seed not configured")
     if amount <= 0:
         raise ValueError("amount must be more than 0 Pi")
+    base = _platform_base(net)
     # Step 1: create the payment on the Pi Platform API.
-    url = f"{PI_API_BASE}/v2/payments"
+    url = f"{base}/v2/payments"
     body = {
         "payment": {
             "amount": amount,
@@ -149,7 +169,7 @@ def create_app_payment(
     # Step 2: submit the payment on chain, signed with the seed.
     txid = _submit_on_chain(payment_id, to_address, amount, memo, seed, net)
     # Step 3: tell the Pi Platform API the payment is complete.
-    complete_url = f"{PI_API_BASE}/v2/payments/{payment_id}/complete"
+    complete_url = f"{base}/v2/payments/{payment_id}/complete"
     with httpx.Client(timeout=20) as client:
         done = client.post(complete_url, headers=headers, json={"txid": txid})
     if done.status_code not in (200, 201):

@@ -36,7 +36,7 @@ TOKENS = {
 
 # payment_id -> (amount, ok). "pay-good-<n>" is accepted for any n and
 # always matches the expected amount, so each test gets a fresh id.
-def _username(token: str) -> str:
+def _username(token: str, network: str | None = None) -> str:
     if token not in TOKENS:
         raise ValueError("invalid Pi access token")
     return TOKENS[token]
@@ -61,7 +61,7 @@ def _fresh_pay_id() -> str:
     return f"pay-good-{_pay_n[0]}"
 
 
-def _create_app(to_address: str, amount: float, memo: str, uid: str) -> str:
+def _create_app(to_address: str, amount: float, memo: str, uid: str | None = None, **kwargs) -> str:
     _release_n[0] += 1
     return f"pay-release-{_release_n[0]}"
 
@@ -566,7 +566,7 @@ def test_register_records_signin() -> None:
     The uid and username come from the server's own token check."""
     import app.main as main_mod
 
-    def _me(token: str) -> dict:
+    def _me(token: str, network: str | None = None) -> dict:
         return {"uid": "uid-amina", "username": "amina"}
 
     with patch("app.main.pi_payments.get_me", side_effect=_me):
