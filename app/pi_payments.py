@@ -249,7 +249,12 @@ def _submit_on_chain(
     network_name: str,
 ) -> str:
     """Build, sign and submit the Stellar transaction that moves the
-    Pi from the app wallet to the recipient. Returns the txid."""
+    Pi from the app wallet to the recipient. Returns the txid.
+    The Horizon calls use a short timeout and a single retry, so
+    a slow or unreachable Horizon fails fast with a clear error
+    instead of hanging until the serverless function times out.
+    (The SDK default retries three times with a 33 second post
+    timeout, which alone can exceed the function limit.)"""
     try:
         from stellar_sdk import (  # type: ignore
             Asset,
@@ -257,6 +262,9 @@ def _submit_on_chain(
             Network,
             Server,
             TransactionBuilder,
+        )
+        from stellar_sdk.client.requests_client import (  # type: ignore
+            RequestsClient,
         )
     except ImportError as exc:
         raise ValueError("stellar-sdk is not installed") from exc
@@ -269,7 +277,8 @@ def _submit_on_chain(
         Network.PI_MAINNET if network_name == "mainnet" else Network.PI_TESTNET
     )
     keypair = Keypair.from_secret(wallet_seed)
-    server = Server(horizon)
+    client = RequestsClient(request_timeout=10, post_timeout=15, num_retries=1)
+    server = Server(horizon, client=client)
     source = server.load_account(keypair.public_key)
     tx = (
         TransactionBuilder(
