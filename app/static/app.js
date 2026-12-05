@@ -49,8 +49,14 @@
   }
 
   function initPi() {
-    if (window.Pi) {
-      try { Pi.init({ version: "2.0", sandbox: isSandbox() }); } catch (e) { /* SDK not ready */ }
+    if (!window.Pi) {
+      el("who").textContent = "Pi SDK did not load. Open this page in Pi Browser.";
+      return;
+    }
+    try {
+      Pi.init({ version: "2.0", sandbox: isSandbox() });
+    } catch (e) {
+      el("who").textContent = "Pi could not start: " + (e && e.message ? e.message : String(e));
     }
   }
 
@@ -76,19 +82,28 @@
   }
 
   el("signin").addEventListener("click", async function () {
-    if (!window.Pi) { alert("Pi SDK did not load. Open this page in Pi Browser."); return; }
+    if (!window.Pi) {
+      el("who").textContent = "Pi SDK did not load. Open this page in Pi Browser.";
+      return;
+    }
+    el("who").textContent = "Signing in with Pi…";
     var auth;
     try {
+      /* Scopes match PioneerDesk, which signs in fine in this same
+       * Sandbox. The wallet address is not needed up front: the
+       * escrow payment flow carries it, and the server looks the
+       * seller up by username when it releases. */
       auth = await Pi.authenticate(
-        ["username", "payments", "wallet_address"],
+        ["username", "payments"],
         onIncompletePaymentFound
       );
     } catch (err) {
-      alert("Sign in failed: " + (err && err.message ? err.message : err));
+      var msg = err && err.message ? err.message : String(err);
+      el("who").textContent = "Sign in failed: " + msg;
       return;
     }
     if (!auth || !auth.user || !auth.user.username || !auth.accessToken) {
-      alert("Sign in failed: Pi did not return a username and token.");
+      el("who").textContent = "Sign in failed: Pi did not return a username and token.";
       return;
     }
     accessToken = auth.accessToken;

@@ -126,6 +126,7 @@ def test_signin_uses_sandbox_aware_sdk() -> None:
     assert "window.self !== window.top" in js
     assert "await Pi.authenticate(" in js
     assert "onIncompletePaymentFound" in js
+    assert '["username", "payments"]' in js
     # the old callback pattern must be gone
     assert 'Pi.authenticate(["username", "payments", "wallet_address"], function (auth)' not in js
 
