@@ -171,9 +171,35 @@ def create_app_payment(
         }
     }
     headers = {"Authorization": f"Key {key}"}
-    with httpx.Client(timeout=20) as client:
-        reply = client.post(url, headers=headers, json=body)
-    if reply.status_code not in (200, 201):
+    # A payment can get stuck ongoing when the server created it
+    # at Pi but the chain submission or the completion did not
+    # finish (for example the function timed out). Pi then refuses
+    # every new payment until the stuck one is completed. So if
+    # creation answers ongoing_payment_found, complete that stuck
+    # payment first (its identifier, address and amount are in
+    # the error), then create the new one. At most one retry, so
+    # a genuinely broken flow cannot loop forever.
+    for attempt in (1, 2):
+        with httpx.Client(timeout=20) as client:
+            reply = client.post(url, headers=headers, json=body)
+        if reply.status_code in (200, 201):
+            break
+        if reply.status_code == 400 and attempt == 1:
+            try:
+                err = reply.json()
+            except ValueError:
+                err = {}
+            if err.get("error") == "ongoing_payment_found":
+                stuck = err.get("payment") or {}
+                stuck_id = stuck.get("identifier")
+                stuck_to = stuck.get("to_address")
+                stuck_amount = stuck.get("amount")
+                if stuck_id and stuck_to and stuck_amount:
+                    _complete_payment(
+                        base, headers, str(stuck_id), str(stuck_to),
+                        float(stuck_amount), memo, seed, net,
+                    )
+                    continue
         # Include the Platform API's own error text, so a 400
         # says why it was rejected instead of just the status.
         detail = reply.text[:300].replace(key, "[key]")
@@ -187,15 +213,31 @@ def create_app_payment(
     dest = record.get("to_address") or to_address
     if not dest:
         raise ValueError("Pi API did not return a recipient address")
-    # Step 2: submit the payment on chain, signed with the seed.
-    txid = _submit_on_chain(payment_id, dest, amount, memo, seed, net)
-    # Step 3: tell the Pi Platform API the payment is complete.
+    # Step 2 and 3: submit on chain, then tell Pi it is complete.
+    _complete_payment(
+        base, headers, str(payment_id), dest, amount, memo, seed, net
+    )
+    return str(payment_id)
+
+
+def _complete_payment(
+    base: str,
+    headers: dict,
+    payment_id: str,
+    to_address: str,
+    amount: float,
+    memo: str,
+    seed: str,
+    net: str,
+) -> None:
+    """Submit the Stellar transaction for a payment and mark it
+    complete at Pi. Raises ValueError when either step fails."""
+    txid = _submit_on_chain(payment_id, to_address, amount, memo, seed, net)
     complete_url = f"{base}/v2/payments/{payment_id}/complete"
     with httpx.Client(timeout=20) as client:
         done = client.post(complete_url, headers=headers, json={"txid": txid})
     if done.status_code not in (200, 201):
         raise ValueError("could not complete payment on the Pi Platform API")
-    return str(payment_id)
 
 
 def _submit_on_chain(
