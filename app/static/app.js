@@ -23,23 +23,78 @@
     return false;
   }
 
-  function initPi() {
-    if (window.Pi) {
-      try { Pi.init({ version: "2.0" }); } catch (e) { /* SDK not ready */ }
+  var pendingIncompletePayment = null;
+
+  function isSandbox() {
+    /* The Staging (Testnet) app runs inside the Pi Sandbox iframe;
+     * the Production (Mainnet) app runs top level in Pi Browser.
+     * The SDK must be told which one it is, or sign-in never
+     * completes. A cross-origin frame read throws, which itself
+     * means we are inside the Sandbox iframe. */
+    try {
+      return window.self !== window.top;
+    } catch (e) {
+      return true;
     }
   }
 
-  el("signin").addEventListener("click", function () {
+  function onIncompletePaymentFound(payment) {
+    /* The SDK calls this when an earlier payment was interrupted.
+     * We cannot finish it yet: the server needs a Pi access token
+     * and we only get one once sign-in completes. So remember it
+     * and resolve it right after sign-in. */
+    if (payment && payment.identifier) {
+      pendingIncompletePayment = payment;
+    }
+  }
+
+  function initPi() {
+    if (window.Pi) {
+      try { Pi.init({ version: "2.0", sandbox: isSandbox() }); } catch (e) { /* SDK not ready */ }
+    }
+  }
+
+  async function resolveIncompletePayment() {
+    /* A payment interrupted mid-flight: ask the server to verify
+     * it. The server rejects replays, so this is safe to retry. */
+    var payment = pendingIncompletePayment;
+    pendingIncompletePayment = null;
+    if (!payment || !payment.identifier) return;
+    var tradeId = payment.metadata && payment.metadata.trade;
+    if (!tradeId) return;
+    try {
+      var r = await fetch("/api/trades/" + encodeURIComponent(tradeId) + "/pay", {
+        method: "POST", headers: authHeaders(),
+        body: JSON.stringify({ payment_id: payment.identifier })
+      });
+      var j = await r.json();
+      if (r.ok) {
+        el("who").textContent = "Unfinished payment recorded. Trade " + tradeId + " is now: " + (j.trade && j.trade.status);
+        loadListings();
+      }
+    } catch (e) { /* leave it; the buyer can retry from the trade view */ }
+  }
+
+  el("signin").addEventListener("click", async function () {
     if (!window.Pi) { alert("Pi SDK did not load. Open this page in Pi Browser."); return; }
-    Pi.authenticate(["username", "payments", "wallet_address"], function (auth) {
-      accessToken = auth.accessToken;
-      username = auth.user && auth.user.username;
-      el("who").textContent = username
-        ? "Signed in as @" + username + " — confirmed by Pi."
-        : "Signed in.";
-    }, function (err) {
+    var auth;
+    try {
+      auth = await Pi.authenticate(
+        ["username", "payments", "wallet_address"],
+        onIncompletePaymentFound
+      );
+    } catch (err) {
       alert("Sign in failed: " + (err && err.message ? err.message : err));
-    });
+      return;
+    }
+    if (!auth || !auth.user || !auth.user.username || !auth.accessToken) {
+      alert("Sign in failed: Pi did not return a username and token.");
+      return;
+    }
+    accessToken = auth.accessToken;
+    username = auth.user.username;
+    el("who").textContent = "Signed in as @" + username + " — confirmed by Pi.";
+    await resolveIncompletePayment();
   });
 
   el("list-form").addEventListener("submit", function (ev) {

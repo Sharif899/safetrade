@@ -110,6 +110,26 @@ def test_health() -> None:
     assert reply.json()["service"] == "safetrade"
 
 
+def test_signin_uses_sandbox_aware_sdk() -> None:
+    """Regression test for the Sandbox sign-in failure (5 Dec 2026).
+    The Staging app runs inside the Pi Sandbox iframe, so the SDK
+    must be told it is in the Sandbox, or Pi.authenticate never
+    completes even after the user taps Allow. The SDK v2 call is
+    Promise based with an onIncompletePaymentFound callback; the
+    old success/error callback pattern silently drops the auth."""
+    import pathlib
+
+    js = pathlib.Path(__file__).parent.parent.joinpath(
+        "app", "static", "app.js"
+    ).read_text()
+    assert "sandbox: isSandbox()" in js
+    assert "window.self !== window.top" in js
+    assert "await Pi.authenticate(" in js
+    assert "onIncompletePaymentFound" in js
+    # the old callback pattern must be gone
+    assert 'Pi.authenticate(["username", "payments", "wallet_address"], function (auth)' not in js
+
+
 def test_validation_key_route() -> None:
     # Unset by default in the test env: 404, never an empty 200.
     assert client.get("/validation-key.txt").status_code == 404
