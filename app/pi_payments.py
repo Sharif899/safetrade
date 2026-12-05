@@ -133,11 +133,13 @@ def create_app_payment(
     unchanged.
 
     The recipient is identified by their app-specific uid when the
-    server knows it (a user who signed in). When only a wallet
-    address is known, the address is passed as the recipient and
-    the Platform API resolves it; Pi's own Wallet docs describe
-    the A2U payout as specifying the recipient's wallet address
-    and amount."""
+    server knows it (a user who signed in). Pi's authenticate does
+    NOT return the wallet address, even with the wallet_address
+    scope; the Platform API resolves the uid and returns the
+    wallet address as to_address in the payment record, and the
+    Stellar transaction goes to that address. When only a wallet
+    address is known, it is passed as the recipient and the
+    Platform API is asked to resolve it, which Pi rejects."""
     key = api_key if api_key is not None else PI_API_KEY
     seed = wallet_seed if wallet_seed is not None else PI_WALLET_SEED
     net = network if network is not None else PI_NETWORK
@@ -148,7 +150,14 @@ def create_app_payment(
     if amount <= 0:
         raise ValueError("amount must be more than 0 Pi")
     base = _platform_base(net)
-    # Step 1: create the payment on the Pi Platform API.
+    # Step 1: create the payment on the Pi Platform API. The
+    # recipient is identified by their app-specific uid, which is
+    # all the server needs. Pi's authenticate does NOT hand the
+    # app the wallet address, even with the wallet_address scope
+    # granted; the Platform API resolves the uid to the wallet
+    # address and returns it as to_address in the payment record.
+    # That is the address the Stellar transaction goes to, so the
+    # server never needs the wallet address from sign-in at all.
     url = f"{base}/v2/payments"
     body = {
         "payment": {
@@ -163,11 +172,15 @@ def create_app_payment(
         reply = client.post(url, headers=headers, json=body)
     if reply.status_code not in (200, 201):
         raise ValueError(f"could not create payment: {reply.status_code}")
-    payment_id = reply.json().get("identifier")
+    record = reply.json()
+    payment_id = record.get("identifier")
     if not payment_id:
         raise ValueError("Pi API did not return a payment identifier")
+    dest = record.get("to_address") or to_address
+    if not dest:
+        raise ValueError("Pi API did not return a recipient address")
     # Step 2: submit the payment on chain, signed with the seed.
-    txid = _submit_on_chain(payment_id, to_address, amount, memo, seed, net)
+    txid = _submit_on_chain(payment_id, dest, amount, memo, seed, net)
     # Step 3: tell the Pi Platform API the payment is complete.
     complete_url = f"{base}/v2/payments/{payment_id}/complete"
     with httpx.Client(timeout=20) as client:

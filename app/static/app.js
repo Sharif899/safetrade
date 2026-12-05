@@ -135,10 +135,6 @@
     username = auth.user.username;
     el("who").textContent = "Signed in as @" + username + " — confirmed by Pi.";
     el("admin-card").hidden = false;
-    /* Temporary diagnostic: show exactly what Pi returned, so we
-     * can see whether the wallet address is present and under
-     * what key. Remove once the wallet address is captured. */
-    el("who").textContent = "Signed in as @" + username + " — confirmed by Pi. Pi returned: " + JSON.stringify(auth.user);
     /* Register this user on the server, so the server knows their
      * app-specific uid and wallet address and can pay them. The
      * server verifies the token itself; the wallet address is the

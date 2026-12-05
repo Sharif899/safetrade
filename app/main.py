@@ -265,10 +265,12 @@ async def api_testnet_payments(
                 raise ValueError(
                     "user has not signed in to SafeTrade yet"
                 )
-            if not who.get("wallet_address"):
-                raise ValueError("user has no wallet address on file")
+            # Only the uid is needed. Pi resolves it to the wallet
+            # address when the payment is created; the sign-in
+            # never hands the app a wallet address, so none is
+            # required on file.
             payment_id = pi_payments.create_app_payment(
-                to_address=who["wallet_address"],
+                to_address=who.get("wallet_address") or "",
                 amount=body.amount_pi,
                 memo=f"SafeTrade test {recipient}",
                 uid=who["uid"],
