@@ -237,7 +237,13 @@ def _complete_payment(
     with httpx.Client(timeout=20) as client:
         done = client.post(complete_url, headers=headers, json={"txid": txid})
     if done.status_code not in (200, 201):
-        raise ValueError("could not complete payment on the Pi Platform API")
+        # Include Pi's own error text so the failure says why
+        # the payment could not be completed.
+        detail = done.text[:300]
+        raise ValueError(
+            f"could not complete payment on the Pi Platform API: "
+            f"{done.status_code} {detail}"
+        )
 
 
 def _submit_on_chain(
@@ -254,7 +260,13 @@ def _submit_on_chain(
     a slow or unreachable Horizon fails fast with a clear error
     instead of hanging until the serverless function times out.
     (The SDK default retries three times with a 33 second post
-    timeout, which alone can exceed the function limit.)"""
+    timeout, which alone can exceed the function limit.)
+    The Stellar transaction memo MUST be the Pi payment
+    identifier, not a human readable note. Pi links the on chain
+    transaction to the payment by reading that memo when the
+    payment is completed, so a different memo makes the
+    completion fail. The human readable memo lives only in the
+    Platform API payment record, never on chain."""
     try:
         from stellar_sdk import (  # type: ignore
             Asset,
@@ -293,7 +305,7 @@ def _submit_on_chain(
                 amount=str(amount),
                 asset=Asset.native(),
             )
-            .add_text_memo(memo[:28])
+            .add_text_memo(payment_id)
             .set_timeout(180)
             .build()
         )
