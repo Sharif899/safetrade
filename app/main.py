@@ -175,6 +175,11 @@ async def api_pay(
         raise HTTPException(status_code=403, detail="this trade already has a buyer")
     if trade.status != "listed":
         raise HTTPException(status_code=400, detail="this listing is not open")
+    # The app wallet must be configured. Without it the payment
+    # verification cannot check the recipient, so no payment is
+    # accepted at all rather than accepting one blindly.
+    if not APP_WALLET:
+        raise HTTPException(status_code=503, detail="SafeTrade wallet not configured")
     try:
         pi_payments.verify_user_payment(
             body.payment_id, trade.price_pi, APP_WALLET
@@ -207,10 +212,12 @@ async def api_deliver(
 async def api_confirm(
     trade_id: str, request: Request, authorization: str | None = Header(None)
 ) -> dict:
-    """Buyer confirms receipt. The SERVER then pays the seller, and
-    the trade moves from delivered to released in ONE atomic step,
-    so the Pi and the record can never disagree. The client never
-    creates the release payment."""
+    """Buyer confirms receipt. The SERVER then pays the seller.
+    Two locked steps, so a race can never pay the seller twice:
+    delivered -> releasing (locks the trade, one winner), then the
+    server creates the payment, then releasing -> released. If the
+    payment fails, the trade unlocks back to delivered for a retry.
+    The client never creates the release payment."""
     _rate_check(request.client.host if request.client else "unknown")
     buyer = _actor(authorization)
     trade = escrow.get_trade(trade_id)
@@ -220,7 +227,12 @@ async def api_confirm(
         raise HTTPException(status_code=400, detail="trade is not delivered yet")
     if trade.buyer != buyer:
         raise HTTPException(status_code=403, detail="only the buyer can confirm")
-    # Server creates the release payment to the seller.
+    # Step 1: lock the trade. Only one confirm can win this.
+    try:
+        escrow.move(trade_id, "releasing", buyer)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Step 2: the server creates the release payment to the seller.
     try:
         release_id = pi_payments.create_app_payment(
             to_address=_seller_wallet(trade.seller),
@@ -229,10 +241,12 @@ async def api_confirm(
             uid=_seller_uid(trade.seller),
         )
     except ValueError as exc:
+        escrow.move(trade_id, "delivered", "server")
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    # Step 3: record the release.
     try:
         trade = escrow.move(
-            trade_id, "released", buyer, release_payment_id=release_id
+            trade_id, "released", "server", release_payment_id=release_id
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -261,16 +275,24 @@ async def api_dispute(
 async def api_resolve_refund(
     trade_id: str, request: Request, authorization: str | None = Header(None)
 ) -> dict:
-    """Admin only. Refunds the buyer from escrow. The server pays."""
+    """Admin only. Refunds the buyer from escrow. The server pays.
+    Two locked steps: disputed/expired -> refunding (locks), then the
+    server creates the refund payment, then refunding -> resolved_refund.
+    If the payment fails, the trade unlocks for a retry."""
     _rate_check(request.client.host if request.client else "unknown")
     admin = _actor(authorization)
-    if admin != ADMIN or not ADMIN:
+    if not ADMIN or admin.lower() != ADMIN.lower():
         raise HTTPException(status_code=403, detail="only the admin can resolve")
     trade = escrow.get_trade(trade_id)
     if trade is None:
         raise HTTPException(status_code=404, detail="trade not found")
     if trade.status not in ("disputed", "expired"):
         raise HTTPException(status_code=400, detail="trade is not disputed")
+    origin = trade.status
+    try:
+        escrow.move(trade_id, "refunding", admin)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         refund_id = pi_payments.create_app_payment(
             to_address=_buyer_wallet(trade),
@@ -279,10 +301,11 @@ async def api_resolve_refund(
             uid=_buyer_uid(trade),
         )
     except ValueError as exc:
+        escrow.move(trade_id, origin, "server")
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     try:
         trade = escrow.move(
-            trade_id, "resolved_refund", admin, refund_payment_id=refund_id
+            trade_id, "resolved_refund", "server", refund_payment_id=refund_id
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -293,16 +316,24 @@ async def api_resolve_refund(
 async def api_resolve_release(
     trade_id: str, request: Request, authorization: str | None = Header(None)
 ) -> dict:
-    """Admin only. Releases the Pi to the seller. The server pays."""
+    """Admin only. Releases the Pi to the seller. The server pays.
+    Two locked steps: disputed -> resolving_release (locks), then the
+    server creates the release payment, then resolving_release ->
+    resolved_release. If the payment fails, the trade unlocks back to
+    disputed for a retry."""
     _rate_check(request.client.host if request.client else "unknown")
     admin = _actor(authorization)
-    if admin != ADMIN or not ADMIN:
+    if not ADMIN or admin.lower() != ADMIN.lower():
         raise HTTPException(status_code=403, detail="only the admin can resolve")
     trade = escrow.get_trade(trade_id)
     if trade is None:
         raise HTTPException(status_code=404, detail="trade not found")
     if trade.status != "disputed":
         raise HTTPException(status_code=400, detail="trade is not disputed")
+    try:
+        escrow.move(trade_id, "resolving_release", admin)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
         release_id = pi_payments.create_app_payment(
             to_address=_seller_wallet(trade.seller),
@@ -311,10 +342,11 @@ async def api_resolve_release(
             uid=_seller_uid(trade.seller),
         )
     except ValueError as exc:
+        escrow.move(trade_id, "disputed", "server")
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     try:
         trade = escrow.move(
-            trade_id, "resolved_release", admin, release_payment_id=release_id
+            trade_id, "resolved_release", "server", release_payment_id=release_id
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -349,6 +381,7 @@ def _seller_wallet(username: str) -> str:
     """Wallet address for a seller, from the Pi Platform API.
     The server looks the user up by username; the client never
     supplies a wallet address."""
+    _check_username(username)
     if not pi_payments.PI_API_KEY:
         raise ValueError("Pi API key not configured")
     import httpx
@@ -362,6 +395,16 @@ def _seller_wallet(username: str) -> str:
     if not wallet:
         raise ValueError("seller has no wallet address")
     return str(wallet)
+
+
+def _check_username(username: str) -> None:
+    """Pi usernames are letters, digits, and underscore only. Reject
+    anything else before it reaches a URL, so a crafted username can
+    never walk the Pi API path."""
+    import re
+
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,60}", username or ""):
+        raise ValueError("invalid Pi username")
 
 
 def _seller_uid(username: str) -> str:

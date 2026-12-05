@@ -60,6 +60,8 @@ def verify_user_payment(
     to the app wallet."""
     if not PI_API_KEY:
         raise ValueError("Pi API key not configured")
+    if not expected_to:
+        raise ValueError("SafeTrade wallet not configured")
     url = f"{PI_API_BASE}/v2/payments/{payment_id}"
     with httpx.Client(timeout=15) as client:
         reply = client.get(url, headers=_headers())

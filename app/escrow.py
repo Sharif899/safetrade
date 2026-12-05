@@ -24,15 +24,21 @@ Security model:
   release the same trade at once.
 
 States:
-    listed -> paid -> delivered -> released
-    paid / delivered -> disputed -> resolved_refund | resolved_release
-    listed / paid -> cancelled
+    listed -> paid -> delivered -> releasing -> released
+    paid / delivered -> disputed -> resolving_release -> resolved_release
+    disputed / expired -> refunding -> resolved_refund
+    listed -> cancelled (seller only, no Pi involved)
     paid -> expired (after ESCROW_DAYS, then refundable)
 
-Confirm and release are ONE atomic step: when the buyer confirms
-receipt, the server pays the seller and the trade moves from
-delivered straight to released in a single locked move, so the Pi
-and the record can never disagree.
+Confirm and release are TWO locked steps, never one, so a race can
+never pay the seller twice:
+    delivered -> releasing (locks the trade, one winner)
+    releasing -> released (only after the server payment succeeds)
+    releasing -> delivered (payment failed, unlock for a retry)
+The same pattern guards dispute resolution: disputed -> resolving_release
+-> resolved_release, and disputed/expired -> refunding -> resolved_refund.
+A paid trade can NEVER be cancelled, because cancelling a paid trade
+would lock the escrowed Pi forever with no refund path.
 """
 
 from __future__ import annotations
@@ -55,10 +61,13 @@ ESCROW_SECONDS = ESCROW_DAYS * 24 * 3600
 
 VALID_TRANSITIONS = {
     "listed": {"paid", "cancelled"},
-    "paid": {"delivered", "disputed", "cancelled", "expired"},
-    "delivered": {"released", "disputed"},
-    "disputed": {"resolved_refund", "resolved_release"},
-    "expired": {"resolved_refund"},
+    "paid": {"delivered", "disputed", "expired"},
+    "delivered": {"releasing", "disputed"},
+    "releasing": {"released", "delivered"},
+    "disputed": {"resolving_release", "refunding"},
+    "resolving_release": {"resolved_release", "disputed"},
+    "refunding": {"resolved_refund", "disputed", "expired"},
+    "expired": {"refunding"},
     "released": set(),
     "resolved_refund": set(),
     "resolved_release": set(),
@@ -69,11 +78,14 @@ VALID_TRANSITIONS = {
 MOVE_ACTOR = {
     "paid": "buyer",
     "delivered": "seller",
-    "released": "buyer",
+    "releasing": "buyer",
+    "released": "server",
     "disputed": "either",
-    "resolved_refund": "admin",
-    "resolved_release": "admin",
-    "cancelled": "either",
+    "resolving_release": "admin",
+    "resolved_release": "server",
+    "refunding": "admin",
+    "resolved_refund": "server",
+    "cancelled": "seller",
     "expired": "server",
 }
 
@@ -159,8 +171,13 @@ def _payment_used(trades: dict[str, Trade], payment_id: str) -> bool:
 def create_listing(title: str, description: str, price_pi: float, seller: str) -> Trade:
     if not title.strip():
         raise ValueError("title is required")
-    if price_pi <= 0:
-        raise ValueError("price must be more than 0 Pi")
+    # Reject NaN, Infinity, zero, negative, and absurd prices. A NaN
+    # price would defeat every amount comparison, so it must be caught
+    # here, not left to a float check that NaN silently passes.
+    import math
+
+    if not math.isfinite(price_pi) or price_pi <= 0 or price_pi > 100000000:
+        raise ValueError("price must be a finite number more than 0 Pi")
     if len(title) > 120 or len(description) > 1000:
         raise ValueError("title or description too long")
     with _locked():
@@ -197,10 +214,18 @@ def is_expired(trade: Trade, now: float | None = None) -> bool:
 
 def check_actor(trade: Trade, actor: str, move: str) -> None:
     """Reject the move unless the actor is allowed to make it."""
+    # A server rollback out of a processing state is always allowed:
+    # only the server puts a trade into releasing/refunding/
+    # resolving_release, and only the server rolls it back when the
+    # Pi payment fails, so the trade can be retried.
+    if trade.status in ("releasing", "refunding", "resolving_release") and actor == "server":
+        return
     role = MOVE_ACTOR.get(move)
     if role == "server" and actor != "server":
         raise ValueError("this move is server only")
-    if role == "admin" and actor != ADMIN:
+    # Admin comparison is case insensitive: Pi usernames are unique
+    # without regard to case, so no one can become admin by changing case.
+    if role == "admin" and actor.lower() != ADMIN.lower():
         raise ValueError("only the admin can do this")
     if role == "buyer" and move == "paid":
         # The buyer is established by this very move, so there is no

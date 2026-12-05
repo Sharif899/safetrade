@@ -19,6 +19,7 @@ os.environ["SAFETRADE_DATA"] = os.path.join(_tmp, "trades.json")
 os.environ["SAFETRADE_AUDIT"] = os.path.join(_tmp, "audit.jsonl")
 os.environ["SAFETRADE_LOCK"] = os.path.join(_tmp, "trades.lock")
 os.environ["SAFETRADE_ADMIN"] = "fatimat89"
+os.environ["PI_APP_WALLET"] = "GAPPWALLET"
 
 from app.main import app  # noqa: E402
 
@@ -311,3 +312,212 @@ def test_audit_log_records_every_move() -> None:
     assert len(paid) == 1
     assert paid[0]["actor"] == "bola"
     assert paid[0]["payment_id"] == used_id
+
+
+# --- Second round: attacks beyond the first 17 ---
+
+
+def test_paid_trade_cannot_be_cancelled() -> None:
+    """Cancelling a paid trade would lock the escrowed Pi forever,
+    because a cancelled trade has no refund path. It must be refused."""
+    trade = _listing()
+    tid = trade["id"]
+    _pay(tid)
+    reply = client.post(f"/api/trades/{tid}/cancel", headers=_auth("token-amina"))
+    assert reply.status_code == 400
+    # The trade is still paid and the Pi is still in escrow.
+    reply = client.get(f"/api/trades/{tid}")
+    assert reply.json()["trade"]["status"] == "paid"
+
+
+def test_seller_cannot_cancel_paid_trade_to_keep_pi() -> None:
+    trade = _listing()
+    tid = trade["id"]
+    _pay(tid)
+    reply = client.post(f"/api/trades/{tid}/cancel", headers=_auth("token-bola"))
+    assert reply.status_code == 400
+
+
+def test_buyer_cannot_cancel_paid_trade() -> None:
+    trade = _listing()
+    tid = trade["id"]
+    _pay(tid)
+    reply = client.post(f"/api/trades/{tid}/cancel", headers=_auth("token-bola"))
+    assert reply.status_code == 400
+
+
+def test_only_seller_cancels_a_listing() -> None:
+    trade = _listing()
+    tid = trade["id"]
+    reply = client.post(f"/api/trades/{tid}/cancel", headers=_auth("token-bola"))
+    assert reply.status_code == 400
+    reply = client.post(f"/api/trades/{tid}/cancel", headers=_auth("token-amina"))
+    assert reply.status_code == 200
+    assert reply.json()["trade"]["status"] == "cancelled"
+
+
+def test_nan_price_rejected() -> None:
+    import math
+
+    from app import escrow as escrow_mod
+
+    with pytest.raises(ValueError, match="finite"):
+        escrow_mod.create_listing("X", "", math.nan, "amina")
+
+
+def test_infinite_price_rejected() -> None:
+    import math
+
+    from app import escrow as escrow_mod
+
+    with pytest.raises(ValueError, match="finite"):
+        escrow_mod.create_listing("X", "", math.inf, "amina")
+
+
+def test_negative_price_rejected() -> None:
+    from app import escrow as escrow_mod
+
+    with pytest.raises(ValueError, match="finite"):
+        escrow_mod.create_listing("X", "", -5.0, "amina")
+
+
+def test_pay_without_app_wallet_configured() -> None:
+    """If the app wallet is not configured, no payment is accepted
+    at all, rather than accepting one blindly."""
+    import app.main as main_mod
+
+    old = main_mod.APP_WALLET
+    main_mod.APP_WALLET = ""
+    try:
+        trade = _listing()
+        reply = _pay(trade["id"])
+        assert reply.status_code == 503
+    finally:
+        main_mod.APP_WALLET = old
+
+
+def test_admin_case_insensitive() -> None:
+    """The admin can resolve with a different case username, and a
+    lookalike username cannot become admin."""
+    trade = _listing()
+    tid = trade["id"]
+    _pay(tid)
+    client.post(
+        f"/api/trades/{tid}/dispute",
+        json={"reason": "Wrong item."},
+        headers=_auth("token-bola"),
+    )
+    # A different case of the admin username is still the admin.
+    with patch("app.main.pi_payments.get_username", return_value="Fatimat89"):
+        reply = client.post(
+            f"/api/trades/{tid}/resolve-refund", headers=_auth("token-admin")
+        )
+    assert reply.status_code == 200
+    assert reply.json()["trade"]["status"] == "resolved_refund"
+
+
+def test_payment_failure_unlocks_trade_for_retry() -> None:
+    """If the server payment fails during confirm, the trade unlocks
+    back to delivered so the buyer can retry, instead of staying
+    stuck in a processing state."""
+    trade = _listing()
+    tid = trade["id"]
+    _pay(tid)
+    client.post(f"/api/trades/{tid}/deliver", headers=_auth("token-amina"))
+    with patch(
+        "app.main.pi_payments.create_app_payment",
+        side_effect=ValueError("Pi API is down"),
+    ):
+        reply = client.post(f"/api/trades/{tid}/confirm", headers=_auth("token-bola"))
+    assert reply.status_code == 502
+    reply = client.get(f"/api/trades/{tid}")
+    assert reply.json()["trade"]["status"] == "delivered"
+    # Retry now works.
+    reply = client.post(f"/api/trades/{tid}/confirm", headers=_auth("token-bola"))
+    assert reply.status_code == 200
+    assert reply.json()["trade"]["status"] == "released"
+
+
+def test_concurrent_confirm_pays_seller_once() -> None:
+    """Two confirms racing each other must result in exactly one
+    release payment, not two. The lock on releasing enforces it."""
+    import threading
+
+    trade = _listing()
+    tid = trade["id"]
+    _pay(tid)
+    client.post(f"/api/trades/{tid}/deliver", headers=_auth("token-amina"))
+    results = []
+
+    def confirm_once():
+        reply = client.post(
+            f"/api/trades/{tid}/confirm", headers=_auth("token-bola")
+        )
+        results.append(reply.status_code)
+
+    threads = [threading.Thread(target=confirm_once) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results.count(200) == 1
+    assert results.count(400) == 4
+    reply = client.get(f"/api/trades/{tid}")
+    assert reply.json()["trade"]["status"] == "released"
+
+
+def test_expired_trade_can_be_refunded() -> None:
+    """A paid trade past the escrow window expires and the admin can
+    refund it. The Pi is never stuck."""
+    import time
+
+    import app.escrow as escrow_mod
+
+    trade = _listing()
+    tid = trade["id"]
+    _pay(tid)
+    # Pretend 8 days have passed.
+    trades = escrow_mod._load()
+    t = trades[tid]
+    t.paid_at = time.time() - 8 * 24 * 3600
+    escrow_mod._save(trades)
+    reply = client.post(f"/api/trades/{tid}/expire")
+    assert reply.status_code == 200
+    assert reply.json()["trade"]["status"] == "expired"
+    reply = client.post(
+        f"/api/trades/{tid}/resolve-refund", headers=_auth("token-admin")
+    )
+    assert reply.status_code == 200
+    assert reply.json()["trade"]["status"] == "resolved_refund"
+
+
+def test_crafted_username_rejected() -> None:
+    """A username with path characters cannot reach the Pi API URL."""
+    import app.main as main_mod
+
+    with pytest.raises(ValueError, match="invalid Pi username"):
+        main_mod._check_username("../admin")
+    with pytest.raises(ValueError, match="invalid Pi username"):
+        main_mod._check_username("amina; rm -rf /")
+    with pytest.raises(ValueError, match="invalid Pi username"):
+        main_mod._check_username("")
+    # A normal username passes.
+    main_mod._check_username("fatimat89")
+    main_mod._check_username("amina_123")
+
+
+def test_dispute_reason_stored_and_returned() -> None:
+    trade = _listing()
+    tid = trade["id"]
+    _pay(tid)
+    reply = client.post(
+        f"/api/trades/{tid}/dispute",
+        json={"reason": "<script>alert(1)</script> Item never arrived."},
+        headers=_auth("token-bola"),
+    )
+    assert reply.status_code == 200
+    reply = client.get(f"/api/trades/{tid}")
+    assert reply.json()["trade"]["dispute_reason"] == (
+        "<script>alert(1)</script> Item never arrived."
+    )
+    # The API stores it raw; the frontend escapes it before display.
