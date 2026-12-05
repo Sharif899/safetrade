@@ -175,10 +175,11 @@ def create_app_payment(
     # at Pi but the chain submission or the completion did not
     # finish (for example the function timed out). Pi then refuses
     # every new payment until the stuck one is completed. So if
-    # creation answers ongoing_payment_found, complete that stuck
-    # payment first (its identifier, address and amount are in
-    # the error), then create the new one. At most one retry, so
-    # a genuinely broken flow cannot loop forever.
+    # creation answers ongoing_payment_found, ask Pi for the
+    # full list of incomplete payments and complete each one
+    # (using the blockchain transaction already linked to it
+    # when there is one), then create the new one. At most one
+    # retry, so a genuinely broken flow cannot loop forever.
     for attempt in (1, 2):
         with httpx.Client(timeout=20) as client:
             reply = client.post(url, headers=headers, json=body)
@@ -190,16 +191,8 @@ def create_app_payment(
             except ValueError:
                 err = {}
             if err.get("error") == "ongoing_payment_found":
-                stuck = err.get("payment") or {}
-                stuck_id = stuck.get("identifier")
-                stuck_to = stuck.get("to_address")
-                stuck_amount = stuck.get("amount")
-                if stuck_id and stuck_to and stuck_amount:
-                    _complete_payment(
-                        base, headers, str(stuck_id), str(stuck_to),
-                        float(stuck_amount), memo, seed, net,
-                    )
-                    continue
+                _complete_all_incomplete(key, seed, net)
+                continue
         # Include the Platform API's own error text, so a 400
         # says why it was rejected instead of just the status.
         detail = reply.text[:300].replace(key, "[key]")
@@ -218,6 +211,47 @@ def create_app_payment(
         base, headers, str(payment_id), dest, amount, memo, seed, net
     )
     return str(payment_id)
+
+
+def _complete_all_incomplete(api_key: str, seed: str, net: str) -> None:
+    """Complete every incomplete server payment Pi reports.
+    Each payment is completed with the blockchain transaction
+    already linked to it when Pi reports one; otherwise a fresh
+    transaction is submitted for it. Raises ValueError when a
+    payment cannot be completed."""
+    base = PI_API_BASE
+    headers = {"Authorization": f"Key {api_key}"}
+    data = list_incomplete_payments(api_key=api_key, network=net)
+    payments = data.get("incomplete_server_payments") or []
+    if not payments:
+        raise ValueError(
+            "Pi reports an ongoing payment but lists none incomplete"
+        )
+    for item in payments:
+        pid = str(item.get("identifier") or "")
+        to_address = str(item.get("to_address") or "")
+        amount = item.get("amount")
+        if not pid or not to_address or amount is None:
+            continue
+        tx = item.get("transaction") or {}
+        linked = tx.get("txid") if isinstance(tx, dict) else None
+        if linked:
+            complete_url = f"{base}/v2/payments/{pid}/complete"
+            with httpx.Client(timeout=20) as client:
+                done = client.post(
+                    complete_url, headers=headers, json={"txid": linked}
+                )
+            if done.status_code not in (200, 201):
+                detail = done.text[:300]
+                raise ValueError(
+                    f"could not complete stuck payment {pid}: "
+                    f"{done.status_code} {detail}"
+                )
+        else:
+            _complete_payment(
+                base, headers, pid, to_address, float(amount),
+                "", seed, net,
+            )
 
 
 def _complete_payment(
