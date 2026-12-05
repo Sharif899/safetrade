@@ -257,6 +257,26 @@ def _complete_payment(
         )
 
 
+def list_incomplete_payments(api_key: str, network: str = "testnet") -> dict:
+    """Return the app's incomplete server payments from Pi.
+    These are payments created but not yet completed; they
+    block new payment creation until they are finished. The
+    response lists each payment with its identifier, recipient,
+    amount, and any blockchain transaction already linked."""
+    base = PI_API_BASE
+    headers = {"Authorization": f"Key {api_key}"}
+    url = f"{base}/v2/payments/incomplete"
+    with httpx.Client(timeout=20) as client:
+        reply = client.get(url, headers=headers)
+    if reply.status_code not in (200, 201):
+        detail = reply.text[:300].replace(api_key, "[key]")
+        raise ValueError(
+            f"could not list incomplete payments: "
+            f"{reply.status_code} {detail}"
+        )
+    return reply.json()
+
+
 def _linked_txid(base: str, headers: dict, payment_id: str) -> str | None:
     """Return the blockchain transaction already linked to a
     payment, or None when the payment has no transaction yet.

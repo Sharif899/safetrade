@@ -298,6 +298,27 @@ async def api_testnet_payments(
     return {"results": results}
 
 
+@app.get("/api/admin/incomplete-payments")
+async def api_incomplete_payments(
+    authorization: str | None = Header(None),
+) -> dict:
+    """Admin only. Lists the app's incomplete server payments
+    from Pi (payments created but not completed). This is the
+    diagnostic for a stuck payment: it shows each payment's
+    identifier, recipient, amount, and the blockchain
+    transaction already linked to it, if any."""
+    admin = _actor(authorization)
+    if not ADMIN or admin.lower() != ADMIN.lower():
+        raise HTTPException(status_code=403, detail="only the admin can do this")
+    if not TESTNET_API_KEY:
+        raise HTTPException(
+            status_code=503, detail="Testnet wallet not configured"
+        )
+    return pi_payments.list_incomplete_payments(
+        api_key=TESTNET_API_KEY, network="testnet"
+    )
+
+
 @app.get("/api/listings")
 async def api_listings() -> dict:
     return {"listings": [t.to_dict() for t in escrow.list_trades(status="listed")]}
