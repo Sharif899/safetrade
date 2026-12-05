@@ -57,6 +57,21 @@
     <button id="refresh" type="button">Refresh listings</button>
   </section>
 
+  <section class="card" id="admin-card" hidden aria-labelledby="admin-heading">
+    <h2 id="admin-heading">Admin: Testnet payments</h2>
+    <p>Send small Testnet payments to Pi usernames, one per line. Pi needs the Staging app to pay 5 unique wallets before it approves the Production wallet. Testnet Pi only, at most 5 names, at most 0.1 Pi each. Only the admin can use this; the server checks.</p>
+    <form id="admin-form">
+      <label>Pi usernames, one per line
+        <textarea id="admin-recipients" name="recipients" rows="5" placeholder="fatimat89&#10;Sharif89&#10;Anih100"></textarea>
+      </label>
+      <label>Amount in Pi each
+        <input id="admin-amount" name="amount" type="number" min="0.0000001" max="0.1" step="any" value="0.01">
+      </label>
+      <button type="submit">Send Testnet payments</button>
+    </form>
+    <p id="admin-msg" class="msg" role="status"></p>
+  </section>
+
   <section class="card" aria-labelledby="trade-heading">
     <h2 id="trade-heading">Follow a trade</h2>
     <p>Paste a trade id to see its status and the actions open to you.</p>

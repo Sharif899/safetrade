@@ -109,7 +109,36 @@
     accessToken = auth.accessToken;
     username = auth.user.username;
     el("who").textContent = "Signed in as @" + username + " — confirmed by Pi.";
+    el("admin-card").hidden = false;
     await resolveIncompletePayment();
+  });
+
+  el("admin-form").addEventListener("submit", async function (ev) {
+    ev.preventDefault();
+    if (needSignIn()) return;
+    var names = el("admin-recipients").value.split(/\r?\n/)
+      .map(function (s) { return s.trim(); })
+      .filter(function (s) { return s.length > 0; });
+    var amount = parseFloat(el("admin-amount").value);
+    el("admin-msg").textContent = "Sending…";
+    try {
+      var r = await fetch("/api/admin/testnet-payments", {
+        method: "POST", headers: authHeaders(),
+        body: JSON.stringify({ recipients: names, amount_pi: amount })
+      });
+      var j = await r.json();
+      if (!r.ok) {
+        el("admin-msg").textContent = "Could not send: " + (j.detail || "error");
+        return;
+      }
+      el("admin-msg").textContent = (j.results || []).map(function (x) {
+        return x.ok
+          ? x.username + ": paid, " + x.payment_id
+          : x.username + ": failed, " + (x.error || "error");
+      }).join("\n");
+    } catch (e) {
+      el("admin-msg").textContent = "Network error: " + e.message;
+    }
   });
 
   el("list-form").addEventListener("submit", function (ev) {
