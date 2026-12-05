@@ -674,6 +674,51 @@ def test_testnet_payments_needs_signin() -> None:
     assert "signed in" in result["error"]
 
 
+def test_testnet_payments_by_wallet_address() -> None:
+    """A wallet address can be paid directly, with no sign-in at
+    all. The address is the destination and the recipient the
+    Platform API is given. This is the soft path: a friend only
+    has to copy their wallet address out of the Pi Wallet app."""
+    import app.main as main_mod
+
+    def _pay(to_address, amount, memo, uid, **kwargs):
+        assert kwargs.get("network") == "testnet"
+        assert amount <= 0.1
+        assert to_address == "G" + "C" * 55
+        # No uid was supplied, so the address stands in for it.
+        assert uid is None
+        return "pay-testnet-by-address"
+
+    main_mod.TESTNET_API_KEY = "testnet-key"
+    main_mod.TESTNET_WALLET_SEED = "S-testnet-seed"
+    try:
+        with patch(
+            "app.main.pi_payments.create_app_payment", side_effect=_pay
+        ):
+            reply = client.post(
+                "/api/admin/testnet-payments",
+                json={"recipients": ["G" + "C" * 55], "amount_pi": 0.01},
+                headers=_auth("token-admin"),
+            )
+    finally:
+        main_mod.TESTNET_API_KEY = ""
+        main_mod.TESTNET_WALLET_SEED = ""
+    assert reply.status_code == 200, reply.text
+    result = reply.json()["results"][0]
+    assert result["ok"] is True
+    assert result["payment_id"] == "pay-testnet-by-address"
+
+
+def test_is_wallet_address() -> None:
+    import app.main as main_mod
+
+    assert main_mod._is_wallet_address("G" + "A" * 55) is True
+    assert main_mod._is_wallet_address("g" + "A" * 55) is False
+    assert main_mod._is_wallet_address("fatimat89") is False
+    assert main_mod._is_wallet_address("G" + "A" * 54) is False
+    assert main_mod._is_wallet_address("") is False
+
+
 def test_testnet_payments_capped() -> None:
     """More than five recipients, or more than 0.1 Pi each, is rejected."""
     reply = client.post(

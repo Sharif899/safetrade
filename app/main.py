@@ -204,14 +204,18 @@ async def api_testnet_payments(
     body: TestnetPayIn, request: Request, authorization: str | None = Header(None)
 ) -> dict:
     """Admin only. Sends small Testnet app to user payments to the
-    named Pi usernames. Pi requires the Staging app to have paid 5
-    unique wallets before it will approve a Production wallet, and
-    this is how those five payments are made. Each recipient must
-    have signed in to SafeTrade first, so the server knows their
-    app-specific uid and wallet address; Pi offers no username
-    lookup. Testnet Pi only, capped at 5 recipients and 0.1 Pi each.
-    Nothing here touches Mainnet, and it refuses to run unless the
-    Testnet credentials are set."""
+    named Pi usernames or wallet addresses. Pi requires the Staging
+    app to have paid 5 unique wallets before it will approve a
+    Production wallet, and this is how those five payments are made.
+    A username works when that person has signed in to SafeTrade
+    first, so the server knows their app-specific uid and wallet
+    address. A wallet address (a G... address, copied from the Pi
+    Wallet app) works without any sign-in: Pi's own Wallet docs
+    describe the app to user payout as specifying the recipient's
+    wallet address and amount, and the funds move straight out of
+    the developer wallet. Testnet Pi only, capped at 5 recipients
+    and 0.1 Pi each. Nothing here touches Mainnet, and it refuses
+    to run unless the Testnet credentials are set."""
     _rate_check(request.client.host if request.client else "unknown")
     admin = _actor(authorization)
     if not ADMIN or admin.lower() != ADMIN.lower():
@@ -221,9 +225,26 @@ async def api_testnet_payments(
             status_code=503, detail="Testnet wallet not configured"
         )
     results: list[dict] = []
-    for username in body.recipients:
+    for recipient in body.recipients:
         try:
-            who = users.get_user(username)
+            if _is_wallet_address(recipient):
+                # A wallet address: pay it directly, no sign-in
+                # needed. The address is both the destination and
+                # the recipient the Platform API is given.
+                payment_id = pi_payments.create_app_payment(
+                    to_address=recipient,
+                    amount=body.amount_pi,
+                    memo="SafeTrade test",
+                    uid=None,
+                    api_key=TESTNET_API_KEY,
+                    wallet_seed=TESTNET_WALLET_SEED,
+                    network="testnet",
+                )
+                results.append(
+                    {"username": recipient, "ok": True, "payment_id": payment_id}
+                )
+                continue
+            who = users.get_user(recipient)
             if who is None:
                 raise ValueError(
                     "user has not signed in to SafeTrade yet"
@@ -233,17 +254,17 @@ async def api_testnet_payments(
             payment_id = pi_payments.create_app_payment(
                 to_address=who["wallet_address"],
                 amount=body.amount_pi,
-                memo=f"SafeTrade test {username}",
+                memo=f"SafeTrade test {recipient}",
                 uid=who["uid"],
                 api_key=TESTNET_API_KEY,
                 wallet_seed=TESTNET_WALLET_SEED,
                 network="testnet",
             )
             results.append(
-                {"username": username, "ok": True, "payment_id": payment_id}
+                {"username": recipient, "ok": True, "payment_id": payment_id}
             )
         except ValueError as exc:
-            results.append({"username": username, "ok": False, "error": str(exc)})
+            results.append({"username": recipient, "ok": False, "error": str(exc)})
     return {"results": results}
 
 
@@ -496,6 +517,15 @@ async def api_expire(trade_id: str) -> dict:
     if trade is None:
         raise HTTPException(status_code=400, detail="trade is not expirable yet")
     return {"trade": trade.to_dict()}
+
+
+def _is_wallet_address(value: str) -> bool:
+    """True when the value looks like a Pi/Stellar wallet address:
+    a G followed by 55 letters and digits. A Pi username never
+    looks like this, so the two cannot be confused."""
+    import re
+
+    return bool(re.fullmatch(r"G[A-Z0-9]{55}", (value or "").strip()))
 
 
 def _seller_wallet(username: str) -> str:

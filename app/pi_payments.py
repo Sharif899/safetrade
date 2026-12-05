@@ -96,7 +96,7 @@ def create_app_payment(
     to_address: str,
     amount: float,
     memo: str,
-    uid: str,
+    uid: str | None = None,
     api_key: str | None = None,
     wallet_seed: str | None = None,
     network: str | None = None,
@@ -111,7 +111,14 @@ def create_app_payment(
     Mainnet; the API key is what selects the environment. Only the
     Stellar Horizon differs by network. The optional arguments let
     the Testnet payment flow use Testnet credentials; the Mainnet
-    escrow path uses the defaults and is unchanged."""
+    escrow path uses the defaults and is unchanged.
+
+    The recipient is identified by their app-specific uid when the
+    server knows it (a user who signed in). When only a wallet
+    address is known, the address is passed as the recipient and
+    the Platform API resolves it; Pi's own Wallet docs describe
+    the A2U payout as specifying the recipient's wallet address
+    and amount."""
     key = api_key if api_key is not None else PI_API_KEY
     seed = wallet_seed if wallet_seed is not None else PI_WALLET_SEED
     net = network if network is not None else PI_NETWORK
@@ -128,7 +135,7 @@ def create_app_payment(
             "amount": amount,
             "memo": memo,
             "metadata": {"app": "safetrade"},
-            "uid": uid,
+            "uid": uid if uid is not None else to_address,
         }
     }
     headers = {"Authorization": f"Key {key}"}
