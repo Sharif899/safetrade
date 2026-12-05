@@ -30,12 +30,27 @@
      * the Production (Mainnet) app runs top level in Pi Browser.
      * The SDK must be told which one it is, or sign-in never
      * completes. A cross-origin frame read throws, which itself
-     * means we are inside the Sandbox iframe. */
+     * means we are inside the Sandbox iframe. A real phone in Pi
+     * Browser does not always report the iframe the same way a
+     * desktop browser does, so also check the referrer and the
+     * ancestor origins for sandbox.minepi.com. */
     try {
-      return window.self !== window.top;
+      if (window.self !== window.top) return true;
     } catch (e) {
       return true;
     }
+    try {
+      if (document.referrer && document.referrer.indexOf("sandbox.minepi.com") !== -1) return true;
+    } catch (e) { /* ignore */ }
+    try {
+      var origins = window.location.ancestorOrigins;
+      if (origins) {
+        for (var i = 0; i < origins.length; i++) {
+          if (origins[i].indexOf("sandbox.minepi.com") !== -1) return true;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    return false;
   }
 
   function onIncompletePaymentFound(payment) {
@@ -55,6 +70,7 @@
     }
     try {
       Pi.init({ version: "2.0", sandbox: isSandbox() });
+      el("who").textContent = "Not signed in. Environment: " + (isSandbox() ? "Sandbox (Testnet)" : "Mainnet") + ".";
     } catch (e) {
       el("who").textContent = "Pi could not start: " + (e && e.message ? e.message : String(e));
     }
@@ -92,11 +108,20 @@
       /* Scopes match PioneerDesk (username, payments) plus
        * wallet_address, which the server needs to record so it can
        * pay this user later. Pi has no username lookup, so the
-       * wallet address is only learned at sign-in. */
-      auth = await Pi.authenticate(
-        ["username", "payments", "wallet_address"],
-        onIncompletePaymentFound
-      );
+       * wallet address is only learned at sign-in. The sign-in
+       * must not hang silently: if Pi does not answer in 30
+       * seconds, say so plainly instead of spinning forever. */
+      auth = await Promise.race([
+        Pi.authenticate(
+          ["username", "payments", "wallet_address"],
+          onIncompletePaymentFound
+        ),
+        new Promise(function (_, reject) {
+          setTimeout(function () {
+            reject(new Error("Pi did not answer. Open this page inside Pi Browser, from the Sandbox link, and try again."));
+          }, 30000);
+        })
+      ]);
     } catch (err) {
       var msg = err && err.message ? err.message : String(err);
       el("who").textContent = "Sign in failed: " + msg;

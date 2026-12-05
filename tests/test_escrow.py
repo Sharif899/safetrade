@@ -144,7 +144,9 @@ def test_signin_uses_sandbox_aware_sdk() -> None:
     ).read_text()
     assert "sandbox: isSandbox()" in js
     assert "window.self !== window.top" in js
-    assert "await Pi.authenticate(" in js
+    assert "sandbox.minepi.com" in js
+    assert "Pi.authenticate(" in js
+    assert "Promise.race" in js
     assert "onIncompletePaymentFound" in js
     assert '"username", "payments", "wallet_address"' in js
     # the old callback pattern must be gone
