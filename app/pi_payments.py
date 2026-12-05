@@ -557,12 +557,14 @@ def _submit_on_chain(
     instead of hanging until the serverless function times out.
     (The SDK default retries three times with a 33 second post
     timeout, which alone can exceed the function limit.)
-    The Stellar transaction memo MUST match the memo stored on
-    the Pi payment record (the human readable note from the
-    create call). Pi verifies the on chain transaction against
-    the payment by that memo, so a different memo makes the
-    completion fail. The payment identifier is not the memo;
-    it identifies the payment in the complete URL instead."""
+    The Stellar transaction memo MUST be the Pi payment
+    identifier. Pi verifies the on chain transaction against
+    the payment by that identifier, so any other memo makes
+    the completion fail with tx_memo_payment_identifier_
+    mismatch. The payment identifier is 28 characters, which
+    fits the Stellar text memo limit exactly. The human
+    readable note from the create call lives on the payment
+    record only; it is not the on chain memo."""
     try:
         from stellar_sdk import (  # type: ignore
             Asset,
@@ -601,7 +603,7 @@ def _submit_on_chain(
                 amount=str(amount),
                 asset=Asset.native(),
             )
-            .add_text_memo(memo[:28])
+            .add_text_memo(payment_id[:28])
             .set_timeout(180)
             .build()
         )
