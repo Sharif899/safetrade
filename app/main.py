@@ -326,6 +326,35 @@ async def api_incomplete_payments(
     )
 
 
+class CompletePaymentIn(BaseModel):
+    payment_id: str = Field(min_length=1)
+    txid: str = Field(min_length=1)
+
+
+@app.post("/api/admin/complete-payment")
+async def api_complete_payment(
+    body: CompletePaymentIn, authorization: str | None = Header(None)
+) -> dict:
+    """Admin only. Completes one stuck Pi payment with the given
+    blockchain transaction id. Used when a payment is linked to
+    a transaction Pi already saw, and the server must finish it
+    with exactly that transaction instead of sending a new one."""
+    admin = _actor(authorization)
+    if not ADMIN or admin.lower() != ADMIN.lower():
+        raise HTTPException(status_code=403, detail="only the admin can do this")
+    if not TESTNET_API_KEY:
+        raise HTTPException(
+            status_code=503, detail="Testnet wallet not configured"
+        )
+    pi_payments.complete_payment_by_id(
+        payment_id=body.payment_id,
+        txid=body.txid,
+        api_key=TESTNET_API_KEY,
+        network="testnet",
+    )
+    return {"ok": True, "payment_id": body.payment_id}
+
+
 @app.get("/api/listings")
 async def api_listings() -> dict:
     return {"listings": [t.to_dict() for t in escrow.list_trades(status="listed")]}

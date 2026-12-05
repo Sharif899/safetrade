@@ -352,6 +352,29 @@ def _complete_payment(
         )
 
 
+def complete_payment_by_id(
+    payment_id: str,
+    txid: str,
+    api_key: str,
+    network: str = "testnet",
+) -> dict:
+    """Complete one Pi payment with the given blockchain
+    transaction id. Returns the updated payment record.
+    Raises ValueError when Pi refuses the completion."""
+    base = PI_API_BASE
+    headers = {"Authorization": f"Key {api_key}"}
+    url = f"{base}/v2/payments/{payment_id}/complete"
+    with httpx.Client(timeout=20) as client:
+        reply = client.post(url, headers=headers, json={"txid": txid})
+    if reply.status_code not in (200, 201):
+        detail = reply.text[:300]
+        raise ValueError(
+            f"could not complete payment {payment_id}: "
+            f"{reply.status_code} {detail}"
+        )
+    return reply.json()
+
+
 def list_incomplete_payments(
     api_key: str | None = None,
     network: str = "testnet",
