@@ -279,24 +279,33 @@ def _submit_on_chain(
     keypair = Keypair.from_secret(wallet_seed)
     client = RequestsClient(request_timeout=10, post_timeout=15, num_retries=1)
     server = Server(horizon, client=client)
-    source = server.load_account(keypair.public_key)
-    tx = (
-        TransactionBuilder(
-            source_account=source,
-            network_passphrase=network.network_passphrase,
-            base_fee=100000,
+    try:
+        source = server.load_account(keypair.public_key)
+        tx = (
+            TransactionBuilder(
+                source_account=source,
+                network_passphrase=network.network_passphrase,
+                base_fee=100000,
+            )
+            .append_payment_op(
+                destination=to_address,
+                amount=str(amount),
+                asset=Asset.native(),
+            )
+            .add_text_memo(memo[:28])
+            .set_timeout(180)
+            .build()
         )
-        .append_payment_op(
-            destination=to_address,
-            amount=str(amount),
-            asset=Asset.native(),
-        )
-        .add_text_memo(memo[:28])
-        .set_timeout(180)
-        .build()
-    )
-    tx.sign(keypair)
-    result = server.submit_transaction(tx)
+        tx.sign(keypair)
+        result = server.submit_transaction(tx)
+    except ValueError:
+        raise
+    except Exception as exc:
+        # The Stellar SDK raises its own errors (bad request,
+        # account not found, connection failure). Turn them into
+        # a ValueError so the API answers with a JSON error
+        # instead of an Internal Server Error page.
+        raise ValueError(f"blockchain submission failed: {exc}") from exc
     txid = result.get("hash")
     if not txid:
         raise ValueError("Pi blockchain did not accept the payment")
