@@ -25,7 +25,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -35,6 +35,7 @@ from . import escrow, pi_payments
 _STATIC_DIR = Path(__file__).parent / "static"
 ADMIN = os.environ.get("SAFETRADE_ADMIN", "")
 APP_WALLET = os.environ.get("PI_APP_WALLET", "")
+VALIDATION_KEY = os.environ.get("PI_VALIDATION_KEY", "")
 
 app = FastAPI(title="SafeTrade", version="0.1.0")
 
@@ -53,8 +54,30 @@ def _rate_check(ip: str) -> None:
     _RATE[ip] = calls
 
 
+def _clean_path(path: str) -> str:
+    """Strip Vercel's rewrite prefix from a request path.
+
+    Vercel invokes the function with the rewritten path (the rewrite
+    destination /api/index, or that plus the original path), not the
+    browser's original path. Without this the router 404s every
+    route, so the prefix is stripped here, inside the app itself,
+    where it runs no matter how the function entrypoint is invoked.
+    Only the rewrite prefix is stripped. A bare /api is NOT stripped,
+    because SafeTrade's own routes start with /api (/api/listings,
+    /api/trades) and stripping it would break them.
+    """
+    for prefix in ("/api/index.py", "/api/index"):
+        if path == prefix:
+            return "/"
+        if path.startswith(prefix + "/"):
+            return path[len(prefix):]
+    return path
+
+
 class _SecurityHeaders(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):  # noqa: ANN001, ANN201
+        request.scope["path"] = _clean_path(request.scope.get("path", "/"))
+        request.scope["root_path"] = ""
         reply = await call_next(request)
         reply.headers["strict-transport-security"] = (
             "max-age=63072000; includeSubDomains; preload"
@@ -99,6 +122,16 @@ class PayIn(BaseModel):
 
 class DisputeIn(BaseModel):
     reason: str = Field(min_length=1, max_length=1000)
+
+
+@app.get("/validation-key.txt")
+async def validation_key() -> Response:
+    """Pi domain ownership check. Returns the validation key verbatim
+    as plain text when it is set, or 404 when it is not. The key
+    lives in the PI_VALIDATION_KEY env var and is never committed."""
+    if not VALIDATION_KEY:
+        raise HTTPException(status_code=404, detail="not set")
+    return Response(content=VALIDATION_KEY, media_type="text/plain")
 
 
 @app.get("/health")

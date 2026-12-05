@@ -110,6 +110,19 @@ def test_health() -> None:
     assert reply.json()["service"] == "safetrade"
 
 
+def test_validation_key_route() -> None:
+    # Unset by default in the test env: 404, never an empty 200.
+    assert client.get("/validation-key.txt").status_code == 404
+    # Set: the key is returned verbatim as plain text.
+    import app.main as main
+
+    with patch.object(main, "VALIDATION_KEY", "testkey123"):
+        reply = client.get("/validation-key.txt")
+        assert reply.status_code == 200
+        assert reply.text == "testkey123"
+        assert reply.headers["content-type"].startswith("text/plain")
+
+
 def test_unauthenticated_listing_rejected() -> None:
     reply = client.post(
         "/api/listings",
