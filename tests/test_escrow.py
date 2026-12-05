@@ -546,17 +546,92 @@ def test_expired_trade_can_be_refunded() -> None:
 
 def test_crafted_username_rejected() -> None:
     """A username with path characters cannot reach the Pi API URL."""
-    import app.main as main_mod
+    from app import pi_payments
 
     with pytest.raises(ValueError, match="invalid Pi username"):
-        main_mod._check_username("../admin")
+        pi_payments.lookup_user("../admin")
     with pytest.raises(ValueError, match="invalid Pi username"):
-        main_mod._check_username("amina; rm -rf /")
+        pi_payments.lookup_user("amina; rm -rf /")
     with pytest.raises(ValueError, match="invalid Pi username"):
-        main_mod._check_username("")
-    # A normal username passes.
-    main_mod._check_username("fatimat89")
-    main_mod._check_username("amina_123")
+        pi_payments.lookup_user("")
+    # A normal username passes validation (it then fails on the
+    # missing API key, which proves validation came first).
+    with pytest.raises(ValueError, match="Pi API key not configured"):
+        pi_payments.lookup_user("fatimat89")
+
+
+def test_testnet_payments_admin_only() -> None:
+    """Only the admin can trigger the Testnet payments."""
+    reply = client.post(
+        "/api/admin/testnet-payments",
+        json={"recipients": ["amina"], "amount_pi": 0.01},
+        headers=_auth("token-bola"),
+    )
+    assert reply.status_code == 403
+
+
+def test_testnet_payments_needs_credentials() -> None:
+    """Without the Testnet wallet configured, the endpoint refuses."""
+    reply = client.post(
+        "/api/admin/testnet-payments",
+        json={"recipients": ["amina"], "amount_pi": 0.01},
+        headers=_auth("token-admin"),
+    )
+    assert reply.status_code == 503
+
+
+def test_testnet_payments_sends_to_five() -> None:
+    """The admin can send small Testnet payments to five usernames.
+    Each one is looked up and paid, and the payment ids come back."""
+    import app.main as main_mod
+
+    def _lookup(username, api_key=None, api_base=None):
+        return {"uid": f"uid-{username}", "wallet_address": f"G{username.upper()}"}
+
+    def _pay(to_address, amount, memo, uid, **kwargs):
+        assert kwargs.get("network") == "testnet"
+        assert amount <= 0.1
+        return f"pay-testnet-{uid}"
+
+    main_mod.TESTNET_API_KEY = "testnet-key"
+    main_mod.TESTNET_WALLET_SEED = "S-testnet-seed"
+    try:
+        with (
+            patch("app.main.pi_payments.lookup_user", side_effect=_lookup),
+            patch("app.main.pi_payments.create_app_payment", side_effect=_pay),
+        ):
+            reply = client.post(
+                "/api/admin/testnet-payments",
+                json={
+                    "recipients": ["amina", "bola", "chidi", "david", "emeka"],
+                    "amount_pi": 0.01,
+                },
+                headers=_auth("token-admin"),
+            )
+    finally:
+        main_mod.TESTNET_API_KEY = ""
+        main_mod.TESTNET_WALLET_SEED = ""
+    assert reply.status_code == 200, reply.text
+    results = reply.json()["results"]
+    assert len(results) == 5
+    assert all(r["ok"] for r in results)
+    assert results[0]["payment_id"] == "pay-testnet-uid-amina"
+
+
+def test_testnet_payments_capped() -> None:
+    """More than five recipients, or more than 0.1 Pi each, is rejected."""
+    reply = client.post(
+        "/api/admin/testnet-payments",
+        json={"recipients": ["a", "b", "c", "d", "e", "f"], "amount_pi": 0.01},
+        headers=_auth("token-admin"),
+    )
+    assert reply.status_code == 422
+    reply = client.post(
+        "/api/admin/testnet-payments",
+        json={"recipients": ["amina"], "amount_pi": 1.0},
+        headers=_auth("token-admin"),
+    )
+    assert reply.status_code == 422
 
 
 def test_dispute_reason_stored_and_returned() -> None:

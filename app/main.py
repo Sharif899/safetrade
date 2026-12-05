@@ -36,6 +36,15 @@ _STATIC_DIR = Path(__file__).parent / "static"
 ADMIN = os.environ.get("SAFETRADE_ADMIN", "")
 APP_WALLET = os.environ.get("PI_APP_WALLET", "")
 VALIDATION_KEY = os.environ.get("PI_VALIDATION_KEY", "")
+# Testnet credentials, for the five app to user payments that unlock
+# a Production wallet. These are the STAGING app's own key and wallet
+# seed, set in Vercel as Secrets. They are never Mainnet credentials,
+# and this endpoint refuses to run on Mainnet.
+TESTNET_API_KEY = os.environ.get("PI_TESTNET_API_KEY", "")
+TESTNET_WALLET_SEED = os.environ.get("PI_TESTNET_WALLET_SEED", "")
+TESTNET_API_BASE = os.environ.get(
+    "PI_TESTNET_API_BASE", "https://api.testnet.minepi.com"
+)
 
 app = FastAPI(title="SafeTrade", version="0.1.0")
 
@@ -157,6 +166,55 @@ async def privacy() -> HTMLResponse:
 @app.get("/terms", response_class=HTMLResponse)
 async def terms() -> HTMLResponse:
     return HTMLResponse((_STATIC_DIR / "terms.html").read_text(encoding="utf-8"))
+
+
+class TestnetPayIn(BaseModel):
+    recipients: list[str] = Field(min_length=1, max_length=5)
+    amount_pi: float = Field(default=0.01, gt=0, le=0.1)
+
+
+@app.post("/api/admin/testnet-payments")
+async def api_testnet_payments(
+    body: TestnetPayIn, request: Request, authorization: str | None = Header(None)
+) -> dict:
+    """Admin only. Sends small Testnet app to user payments to the
+    named Pi usernames. Pi requires the Staging app to have paid 5
+    unique wallets before it will approve a Production wallet, and
+    this is how those five payments are made. Testnet Pi only, capped
+    at 5 recipients and 0.1 Pi each. The server looks each username
+    up, creates the payment, signs it on Testnet, and completes it.
+    Nothing here touches Mainnet, and it refuses to run unless the
+    Testnet credentials are set."""
+    _rate_check(request.client.host if request.client else "unknown")
+    admin = _actor(authorization)
+    if not ADMIN or admin.lower() != ADMIN.lower():
+        raise HTTPException(status_code=403, detail="only the admin can do this")
+    if not TESTNET_API_KEY or not TESTNET_WALLET_SEED:
+        raise HTTPException(
+            status_code=503, detail="Testnet wallet not configured"
+        )
+    results: list[dict] = []
+    for username in body.recipients:
+        try:
+            who = pi_payments.lookup_user(
+                username, api_key=TESTNET_API_KEY, api_base=TESTNET_API_BASE
+            )
+            payment_id = pi_payments.create_app_payment(
+                to_address=who["wallet_address"],
+                amount=body.amount_pi,
+                memo=f"SafeTrade test {username}",
+                uid=who["uid"],
+                api_key=TESTNET_API_KEY,
+                wallet_seed=TESTNET_WALLET_SEED,
+                network="testnet",
+                api_base=TESTNET_API_BASE,
+            )
+            results.append(
+                {"username": username, "ok": True, "payment_id": payment_id}
+            )
+        except ValueError as exc:
+            results.append({"username": username, "ok": False, "error": str(exc)})
+    return {"results": results}
 
 
 @app.get("/api/listings")
@@ -414,46 +472,17 @@ def _seller_wallet(username: str) -> str:
     """Wallet address for a seller, from the Pi Platform API.
     The server looks the user up by username; the client never
     supplies a wallet address."""
-    _check_username(username)
-    if not pi_payments.PI_API_KEY:
-        raise ValueError("Pi API key not configured")
-    import httpx
-
-    url = f"{pi_payments.PI_API_BASE}/v2/users/{username}"
-    with httpx.Client(timeout=15) as client:
-        reply = client.get(url, headers=pi_payments._headers())
-    if reply.status_code != 200:
-        raise ValueError("could not look up the seller wallet")
-    wallet = reply.json().get("wallet_address")
-    if not wallet:
-        raise ValueError("seller has no wallet address")
-    return str(wallet)
-
-
-def _check_username(username: str) -> None:
-    """Pi usernames are letters, digits, and underscore only. Reject
-    anything else before it reaches a URL, so a crafted username can
-    never walk the Pi API path."""
-    import re
-
-    if not re.fullmatch(r"[A-Za-z0-9_]{1,60}", username or ""):
-        raise ValueError("invalid Pi username")
+    try:
+        return pi_payments.lookup_user(username)["wallet_address"]
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _seller_uid(username: str) -> str:
-    if not pi_payments.PI_API_KEY:
-        raise ValueError("Pi API key not configured")
-    import httpx
-
-    url = f"{pi_payments.PI_API_BASE}/v2/users/{username}"
-    with httpx.Client(timeout=15) as client:
-        reply = client.get(url, headers=pi_payments._headers())
-    if reply.status_code != 200:
-        raise ValueError("could not look up the seller")
-    uid = reply.json().get("uid")
-    if not uid:
-        raise ValueError("seller has no uid")
-    return str(uid)
+    try:
+        return pi_payments.lookup_user(username)["uid"]
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _buyer_wallet(trade) -> str:  # noqa: ANN001, ANN202
