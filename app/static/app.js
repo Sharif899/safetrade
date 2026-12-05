@@ -138,15 +138,25 @@
     /* Register this user on the server, so the server knows their
      * app-specific uid and wallet address and can pay them. The
      * server verifies the token itself; the wallet address is the
-     * only part the client supplies. */
+     * only part the client supplies. Show the result plainly: if
+     * registration fails, the admin cannot pay this user, so the
+     * reason must be visible, not swallowed. */
     try {
-      await fetch("/api/register", {
+      var reg = await fetch("/api/register", {
         method: "POST", headers: authHeaders(),
         body: JSON.stringify({
           wallet_address: auth.user.wallet_address || null
         })
       });
-    } catch (e) { /* registration is best effort; sign-in stands */ }
+      var regJson = await reg.json().catch(function () { return {}; });
+      if (reg.ok && regJson.user) {
+        el("who").textContent = "Signed in as @" + username + " — confirmed by Pi. Registered on the server, the admin can pay you.";
+      } else {
+        el("who").textContent = "Signed in as @" + username + " — confirmed by Pi. Registration failed: " + (regJson.detail || ("server said " + reg.status)) + ". Tell the admin.";
+      }
+    } catch (e) {
+      el("who").textContent = "Signed in as @" + username + " — confirmed by Pi. Registration failed: " + e.message + ". Tell the admin.";
+    }
     await resolveIncompletePayment();
   });
 

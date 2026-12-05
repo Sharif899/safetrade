@@ -52,9 +52,23 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-DATA_PATH = Path(os.environ.get("SAFETRADE_DATA", "data/trades.json"))
-AUDIT_PATH = Path(os.environ.get("SAFETRADE_AUDIT", "data/audit.jsonl"))
-LOCK_PATH = Path(os.environ.get("SAFETRADE_LOCK", "data/trades.lock"))
+def _data_dir() -> Path:
+    """The directory for the JSON stores. On Vercel the deployment
+    filesystem is read only, so the stores live under /tmp (the
+    only writable directory in a serverless function). Locally they
+    live under data/. An explicit SAFETRADE_DATA_DIR overrides
+    both."""
+    if os.environ.get("SAFETRADE_DATA_DIR"):
+        return Path(os.environ["SAFETRADE_DATA_DIR"])
+    if os.environ.get("VERCEL"):
+        return Path("/tmp/safetrade")
+    return Path("data")
+
+
+_DATA_DIR = _data_dir()
+DATA_PATH = Path(os.environ.get("SAFETRADE_DATA", str(_DATA_DIR / "trades.json")))
+AUDIT_PATH = Path(os.environ.get("SAFETRADE_AUDIT", str(_DATA_DIR / "audit.jsonl")))
+LOCK_PATH = Path(os.environ.get("SAFETRADE_LOCK", str(_DATA_DIR / "trades.lock")))
 ADMIN = os.environ.get("SAFETRADE_ADMIN", "")
 ESCROW_DAYS = float(os.environ.get("SAFETRADE_ESCROW_DAYS", "7"))
 ESCROW_SECONDS = ESCROW_DAYS * 24 * 3600

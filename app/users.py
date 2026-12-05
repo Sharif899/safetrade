@@ -23,8 +23,22 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
-USERS_PATH = Path(os.environ.get("SAFETRADE_USERS", "data/users.json"))
-LOCK_PATH = Path(os.environ.get("SAFETRADE_LOCK", "data/trades.lock"))
+def _data_dir() -> Path:
+    """The directory for the JSON stores. On Vercel the deployment
+    filesystem is read only, so the stores live under /tmp (the
+    only writable directory in a serverless function). Locally they
+    live under data/. An explicit SAFETRADE_DATA_DIR overrides
+    both."""
+    if os.environ.get("SAFETRADE_DATA_DIR"):
+        return Path(os.environ["SAFETRADE_DATA_DIR"])
+    if os.environ.get("VERCEL"):
+        return Path("/tmp/safetrade")
+    return Path("data")
+
+
+_DATA_DIR = _data_dir()
+USERS_PATH = Path(os.environ.get("SAFETRADE_USERS", str(_DATA_DIR / "users.json")))
+LOCK_PATH = Path(os.environ.get("SAFETRADE_LOCK", str(_DATA_DIR / "trades.lock")))
 
 _USERNAME_RE = re.compile(r"[A-Za-z0-9_]{1,60}")
 _WALLET_RE = re.compile(r"G[A-Z0-9]{55}")
