@@ -252,6 +252,10 @@ async def api_testnet_payments(
         raise HTTPException(
             status_code=503, detail="Testnet wallet not configured"
         )
+    # The admin's own Pi access token. It is passed through so
+    # a stuck payment can be cleared: Pi's incomplete list is
+    # a user endpoint and refuses the server API key.
+    access_token = authorization[7:] if authorization else None
     results: list[dict] = []
     for recipient in body.recipients:
         try:
@@ -267,6 +271,7 @@ async def api_testnet_payments(
                     api_key=TESTNET_API_KEY,
                     wallet_seed=TESTNET_WALLET_SEED,
                     network="testnet",
+                    access_token=access_token,
                 )
                 results.append(
                     {"username": recipient, "ok": True, "payment_id": payment_id}
@@ -289,6 +294,7 @@ async def api_testnet_payments(
                 api_key=TESTNET_API_KEY,
                 wallet_seed=TESTNET_WALLET_SEED,
                 network="testnet",
+                access_token=access_token,
             )
             results.append(
                 {"username": recipient, "ok": True, "payment_id": payment_id}
@@ -314,8 +320,9 @@ async def api_incomplete_payments(
         raise HTTPException(
             status_code=503, detail="Testnet wallet not configured"
         )
+    token = authorization[7:] if authorization else None
     return pi_payments.list_incomplete_payments(
-        api_key=TESTNET_API_KEY, network="testnet"
+        api_key=TESTNET_API_KEY, network="testnet", access_token=token
     )
 
 

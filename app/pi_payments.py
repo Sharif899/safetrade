@@ -119,6 +119,7 @@ def create_app_payment(
     api_key: str | None = None,
     wallet_seed: str | None = None,
     network: str | None = None,
+    access_token: str | None = None,
 ) -> str:
     """Create an app to user payment (the escrow release or refund)
     and submit it to the Pi blockchain, signed with the server wallet
@@ -191,7 +192,9 @@ def create_app_payment(
             except ValueError:
                 err = {}
             if err.get("error") == "ongoing_payment_found":
-                _complete_all_incomplete(key, seed, net)
+                _complete_all_incomplete(
+                    key, seed, net, access_token=access_token
+                )
                 continue
         # Include the Platform API's own error text, so a 400
         # says why it was rejected instead of just the status.
@@ -213,15 +216,23 @@ def create_app_payment(
     return str(payment_id)
 
 
-def _complete_all_incomplete(api_key: str, seed: str, net: str) -> None:
+def _complete_all_incomplete(
+    api_key: str,
+    seed: str,
+    net: str,
+    access_token: str | None = None,
+) -> None:
     """Complete every incomplete server payment Pi reports.
     Each payment is completed with the blockchain transaction
     already linked to it when Pi reports one; otherwise a fresh
     transaction is submitted for it. Raises ValueError when a
-    payment cannot be completed."""
+    payment cannot be completed. Needs the Pioneer's access
+    token, because Pi's incomplete list is a user endpoint."""
     base = PI_API_BASE
     headers = {"Authorization": f"Key {api_key}"}
-    data = list_incomplete_payments(api_key=api_key, network=net)
+    data = list_incomplete_payments(
+        api_key=api_key, network=net, access_token=access_token
+    )
     payments = data.get("incomplete_server_payments") or []
     if not payments:
         raise ValueError(
@@ -291,19 +302,31 @@ def _complete_payment(
         )
 
 
-def list_incomplete_payments(api_key: str, network: str = "testnet") -> dict:
+def list_incomplete_payments(
+    api_key: str | None = None,
+    network: str = "testnet",
+    access_token: str | None = None,
+) -> dict:
     """Return the app's incomplete server payments from Pi.
     These are payments created but not yet completed; they
     block new payment creation until they are finished. The
     response lists each payment with its identifier, recipient,
-    amount, and any blockchain transaction already linked."""
+    amount, and any blockchain transaction already linked.
+    Pi's incomplete list is a USER endpoint: it requires the
+    Pioneer's access token (Bearer), and refuses the server
+    API key with invalid_authorization."""
+    if not access_token:
+        raise ValueError(
+            "listing incomplete payments needs the Pioneer's "
+            "access token; Pi refuses the server API key here"
+        )
     base = PI_API_BASE
-    headers = {"Authorization": f"Key {api_key}"}
+    headers = {"Authorization": f"Bearer {access_token}"}
     url = f"{base}/v2/payments/incomplete"
     with httpx.Client(timeout=20) as client:
         reply = client.get(url, headers=headers)
     if reply.status_code not in (200, 201):
-        detail = reply.text[:300].replace(api_key, "[key]")
+        detail = reply.text[:300]
         raise ValueError(
             f"could not list incomplete payments: "
             f"{reply.status_code} {detail}"
