@@ -246,11 +246,12 @@ def _complete_stuck_payment(
     """Complete a payment that is stuck ongoing. When Pi already
     has a blockchain transaction linked to it, complete with
     that transaction; Pi refuses a completion with a different
-    one. Otherwise submit a fresh transaction and complete
-    with it. Raises ValueError when completion fails."""
-    if linked_txid:
-        txid = linked_txid
-    else:
+    one. The linked transaction is read from Pi itself (the
+    payment record), falling back to the one in the refusal,
+    and only when Pi reports none is a fresh transaction
+    submitted. Raises ValueError when completion fails."""
+    txid = linked_txid or _linked_txid(base, headers, payment_id)
+    if txid is None:
         txid = _submit_on_chain(
             payment_id, to_address, amount, memo, seed, net
         )
