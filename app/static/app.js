@@ -89,12 +89,12 @@
     el("who").textContent = "Signing in with Pi…";
     var auth;
     try {
-      /* Scopes match PioneerDesk, which signs in fine in this same
-       * Sandbox. The wallet address is not needed up front: the
-       * escrow payment flow carries it, and the server looks the
-       * seller up by username when it releases. */
+      /* Scopes match PioneerDesk (username, payments) plus
+       * wallet_address, which the server needs to record so it can
+       * pay this user later. Pi has no username lookup, so the
+       * wallet address is only learned at sign-in. */
       auth = await Pi.authenticate(
-        ["username", "payments"],
+        ["username", "payments", "wallet_address"],
         onIncompletePaymentFound
       );
     } catch (err) {
@@ -110,6 +110,18 @@
     username = auth.user.username;
     el("who").textContent = "Signed in as @" + username + " — confirmed by Pi.";
     el("admin-card").hidden = false;
+    /* Register this user on the server, so the server knows their
+     * app-specific uid and wallet address and can pay them. The
+     * server verifies the token itself; the wallet address is the
+     * only part the client supplies. */
+    try {
+      await fetch("/api/register", {
+        method: "POST", headers: authHeaders(),
+        body: JSON.stringify({
+          wallet_address: auth.user.wallet_address || null
+        })
+      });
+    } catch (e) { /* registration is best effort; sign-in stands */ }
     await resolveIncompletePayment();
   });
 

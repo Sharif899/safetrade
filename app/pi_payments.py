@@ -35,9 +35,12 @@ def _headers() -> dict:
     return {"Authorization": f"Key {PI_API_KEY}"}
 
 
-def get_username(access_token: str) -> str:
-    """Verify a Pi user access token and return the Pi username.
-    Raises ValueError when the token is not valid."""
+def get_me(access_token: str) -> dict:
+    """Verify a Pi user access token against the Platform API and
+    return their app-specific uid and username. The Platform API
+    base is api.minepi.com for both Testnet and Mainnet; the API key
+    is what selects the environment. Raises ValueError when the
+    token is not valid."""
     if not access_token:
         raise ValueError("missing access token")
     url = f"{PI_API_BASE}/v2/me"
@@ -45,10 +48,18 @@ def get_username(access_token: str) -> str:
         reply = client.get(url, headers={"Authorization": f"Bearer {access_token}"})
     if reply.status_code != 200:
         raise ValueError("invalid Pi access token")
-    username = reply.json().get("username")
-    if not username:
-        raise ValueError("Pi account has no username")
-    return str(username)
+    data = reply.json()
+    uid = data.get("uid")
+    username = data.get("username")
+    if not uid or not username:
+        raise ValueError("Pi account has no uid or username")
+    return {"uid": str(uid), "username": str(username)}
+
+
+def get_username(access_token: str) -> str:
+    """Verify a Pi user access token and return the Pi username.
+    Raises ValueError when the token is not valid."""
+    return get_me(access_token)["username"]
 
 
 def verify_user_payment(
@@ -81,34 +92,6 @@ def verify_user_payment(
     return payment
 
 
-def lookup_user(username: str, api_key: str | None = None, api_base: str | None = None) -> dict:
-    """Look a Pi user up by username and return their uid and wallet
-    address. Used to pay a seller or a refund, and to send the five
-    Testnet app to user payments that unlock a Production wallet.
-    The client never supplies a wallet address."""
-    import re
-
-    if not re.fullmatch(r"[A-Za-z0-9_]{1,60}", username or ""):
-        raise ValueError("invalid Pi username")
-    key = api_key if api_key is not None else PI_API_KEY
-    base = api_base if api_base is not None else PI_API_BASE
-    if not key:
-        raise ValueError("Pi API key not configured")
-    url = f"{base}/v2/users/{username}"
-    with httpx.Client(timeout=15) as client:
-        reply = client.get(url, headers={"Authorization": f"Key {key}"})
-    if reply.status_code != 200:
-        raise ValueError("could not look up the user")
-    data = reply.json()
-    uid = data.get("uid")
-    wallet = data.get("wallet_address")
-    if not uid:
-        raise ValueError("user has no uid")
-    if not wallet:
-        raise ValueError("user has no wallet address")
-    return {"uid": str(uid), "wallet_address": str(wallet)}
-
-
 def create_app_payment(
     to_address: str,
     amount: float,
@@ -117,7 +100,6 @@ def create_app_payment(
     api_key: str | None = None,
     wallet_seed: str | None = None,
     network: str | None = None,
-    api_base: str | None = None,
 ) -> str:
     """Create an app to user payment (the escrow release or refund)
     and submit it to the Pi blockchain, signed with the server wallet
@@ -125,13 +107,14 @@ def create_app_payment(
     the server wallet is not configured or the payment fails.
 
     This is the only way Pi leaves escrow, and it runs on the server.
-    The optional arguments let the Testnet payment flow use Testnet
-    credentials; the Mainnet escrow path uses the defaults and is
-    unchanged."""
+    The Platform API base is api.minepi.com for both Testnet and
+    Mainnet; the API key is what selects the environment. Only the
+    Stellar Horizon differs by network. The optional arguments let
+    the Testnet payment flow use Testnet credentials; the Mainnet
+    escrow path uses the defaults and is unchanged."""
     key = api_key if api_key is not None else PI_API_KEY
     seed = wallet_seed if wallet_seed is not None else PI_WALLET_SEED
     net = network if network is not None else PI_NETWORK
-    base = api_base if api_base is not None else PI_API_BASE
     if not key:
         raise ValueError("Pi API key not configured")
     if not seed:
@@ -139,7 +122,7 @@ def create_app_payment(
     if amount <= 0:
         raise ValueError("amount must be more than 0 Pi")
     # Step 1: create the payment on the Pi Platform API.
-    url = f"{base}/v2/payments"
+    url = f"{PI_API_BASE}/v2/payments"
     body = {
         "payment": {
             "amount": amount,
@@ -159,7 +142,7 @@ def create_app_payment(
     # Step 2: submit the payment on chain, signed with the seed.
     txid = _submit_on_chain(payment_id, to_address, amount, memo, seed, net)
     # Step 3: tell the Pi Platform API the payment is complete.
-    complete_url = f"{base}/v2/payments/{payment_id}/complete"
+    complete_url = f"{PI_API_BASE}/v2/payments/{payment_id}/complete"
     with httpx.Client(timeout=20) as client:
         done = client.post(complete_url, headers=headers, json={"txid": txid})
     if done.status_code not in (200, 201):

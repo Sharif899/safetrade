@@ -30,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import escrow, pi_payments
+from . import escrow, pi_payments, users
 
 _STATIC_DIR = Path(__file__).parent / "static"
 ADMIN = os.environ.get("SAFETRADE_ADMIN", "")
@@ -39,12 +39,10 @@ VALIDATION_KEY = os.environ.get("PI_VALIDATION_KEY", "")
 # Testnet credentials, for the five app to user payments that unlock
 # a Production wallet. These are the STAGING app's own key and wallet
 # seed, set in Vercel as Secrets. They are never Mainnet credentials,
-# and this endpoint refuses to run on Mainnet.
+# and this endpoint refuses to run on Mainnet. The Platform API base
+# is api.minepi.com for both networks; the key selects Testnet.
 TESTNET_API_KEY = os.environ.get("PI_TESTNET_API_KEY", "")
 TESTNET_WALLET_SEED = os.environ.get("PI_TESTNET_WALLET_SEED", "")
-TESTNET_API_BASE = os.environ.get(
-    "PI_TESTNET_API_BASE", "https://api.testnet.minepi.com"
-)
 
 app = FastAPI(title="SafeTrade", version="0.1.0")
 
@@ -168,6 +166,34 @@ async def terms() -> HTMLResponse:
     return HTMLResponse((_STATIC_DIR / "terms.html").read_text(encoding="utf-8"))
 
 
+class RegisterIn(BaseModel):
+    wallet_address: str | None = None
+
+
+@app.post("/api/register")
+async def api_register(
+    body: RegisterIn, request: Request, authorization: str | None = Header(None)
+) -> dict:
+    """Record a user who just signed in. The server verifies their
+    access token with the Pi Platform API, so the uid and username
+    are Pi's own answer, not the client's claim. The wallet address
+    comes from the SDK auth response. Without this record the server
+    cannot pay the user, because Pi has no endpoint to look a user
+    up by username."""
+    _rate_check(request.client.host if request.client else "unknown")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="sign in with Pi first")
+    token = authorization[len("Bearer ") :].strip()
+    try:
+        me = pi_payments.get_me(token)
+        record = users.register_user(
+            me["uid"], me["username"], body.wallet_address
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    return {"user": record}
+
+
 class TestnetPayIn(BaseModel):
     recipients: list[str] = Field(min_length=1, max_length=5)
     amount_pi: float = Field(default=0.01, gt=0, le=0.1)
@@ -180,9 +206,10 @@ async def api_testnet_payments(
     """Admin only. Sends small Testnet app to user payments to the
     named Pi usernames. Pi requires the Staging app to have paid 5
     unique wallets before it will approve a Production wallet, and
-    this is how those five payments are made. Testnet Pi only, capped
-    at 5 recipients and 0.1 Pi each. The server looks each username
-    up, creates the payment, signs it on Testnet, and completes it.
+    this is how those five payments are made. Each recipient must
+    have signed in to SafeTrade first, so the server knows their
+    app-specific uid and wallet address; Pi offers no username
+    lookup. Testnet Pi only, capped at 5 recipients and 0.1 Pi each.
     Nothing here touches Mainnet, and it refuses to run unless the
     Testnet credentials are set."""
     _rate_check(request.client.host if request.client else "unknown")
@@ -196,9 +223,13 @@ async def api_testnet_payments(
     results: list[dict] = []
     for username in body.recipients:
         try:
-            who = pi_payments.lookup_user(
-                username, api_key=TESTNET_API_KEY, api_base=TESTNET_API_BASE
-            )
+            who = users.get_user(username)
+            if who is None:
+                raise ValueError(
+                    "user has not signed in to SafeTrade yet"
+                )
+            if not who.get("wallet_address"):
+                raise ValueError("user has no wallet address on file")
             payment_id = pi_payments.create_app_payment(
                 to_address=who["wallet_address"],
                 amount=body.amount_pi,
@@ -207,7 +238,6 @@ async def api_testnet_payments(
                 api_key=TESTNET_API_KEY,
                 wallet_seed=TESTNET_WALLET_SEED,
                 network="testnet",
-                api_base=TESTNET_API_BASE,
             )
             results.append(
                 {"username": username, "ok": True, "payment_id": payment_id}
@@ -469,20 +499,20 @@ async def api_expire(trade_id: str) -> dict:
 
 
 def _seller_wallet(username: str) -> str:
-    """Wallet address for a seller, from the Pi Platform API.
-    The server looks the user up by username; the client never
-    supplies a wallet address."""
-    try:
-        return pi_payments.lookup_user(username)["wallet_address"]
-    except ValueError as exc:
-        raise ValueError(str(exc)) from exc
+    """Wallet address for a seller, from the sign-in registry. The
+    server never trusts a client supplied wallet address, and Pi
+    has no username lookup, so the seller must have signed in."""
+    who = users.get_user(username)
+    if who is None or not who.get("wallet_address"):
+        raise ValueError("seller has not signed in to SafeTrade yet")
+    return str(who["wallet_address"])
 
 
 def _seller_uid(username: str) -> str:
-    try:
-        return pi_payments.lookup_user(username)["uid"]
-    except ValueError as exc:
-        raise ValueError(str(exc)) from exc
+    who = users.get_user(username)
+    if who is None or not who.get("uid"):
+        raise ValueError("seller has not signed in to SafeTrade yet")
+    return str(who["uid"])
 
 
 def _buyer_wallet(trade) -> str:  # noqa: ANN001, ANN202

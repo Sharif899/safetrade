@@ -18,6 +18,7 @@ _tmp = tempfile.mkdtemp()
 os.environ["SAFETRADE_DATA"] = os.path.join(_tmp, "trades.json")
 os.environ["SAFETRADE_AUDIT"] = os.path.join(_tmp, "audit.jsonl")
 os.environ["SAFETRADE_LOCK"] = os.path.join(_tmp, "trades.lock")
+os.environ["SAFETRADE_USERS"] = os.path.join(_tmp, "users.json")
 os.environ["SAFETRADE_ADMIN"] = "fatimat89"
 os.environ["PI_APP_WALLET"] = "GAPPWALLET"
 
@@ -145,7 +146,7 @@ def test_signin_uses_sandbox_aware_sdk() -> None:
     assert "window.self !== window.top" in js
     assert "await Pi.authenticate(" in js
     assert "onIncompletePaymentFound" in js
-    assert '["username", "payments"]' in js
+    assert '"username", "payments", "wallet_address"' in js
     # the old callback pattern must be gone
     assert 'Pi.authenticate(["username", "payments", "wallet_address"], function (auth)' not in js
 
@@ -545,19 +546,48 @@ def test_expired_trade_can_be_refunded() -> None:
 
 
 def test_crafted_username_rejected() -> None:
-    """A username with path characters cannot reach the Pi API URL."""
-    from app import pi_payments
+    """A username with path characters cannot reach the user registry."""
+    from app import users
 
     with pytest.raises(ValueError, match="invalid Pi username"):
-        pi_payments.lookup_user("../admin")
+        users.get_user("../admin")
     with pytest.raises(ValueError, match="invalid Pi username"):
-        pi_payments.lookup_user("amina; rm -rf /")
+        users.get_user("amina; rm -rf /")
     with pytest.raises(ValueError, match="invalid Pi username"):
-        pi_payments.lookup_user("")
-    # A normal username passes validation (it then fails on the
-    # missing API key, which proves validation came first).
-    with pytest.raises(ValueError, match="Pi API key not configured"):
-        pi_payments.lookup_user("fatimat89")
+        users.get_user("")
+    # A normal username passes validation (it is simply not registered).
+    assert users.get_user("fatimat89") is None
+
+
+def test_register_records_signin() -> None:
+    """A sign-in registers the user, so the server can pay them.
+    The uid and username come from the server's own token check."""
+    import app.main as main_mod
+
+    def _me(token: str) -> dict:
+        return {"uid": "uid-amina", "username": "amina"}
+
+    with patch("app.main.pi_payments.get_me", side_effect=_me):
+        reply = client.post(
+            "/api/register",
+            json={"wallet_address": "G" + "A" * 55},
+            headers=_auth("token-amina"),
+        )
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["user"]["username"] == "amina"
+    assert reply.json()["user"]["uid"] == "uid-amina"
+
+
+def test_register_rejects_bad_token() -> None:
+    with patch(
+        "app.main.pi_payments.get_me", side_effect=ValueError("invalid token")
+    ):
+        reply = client.post(
+            "/api/register",
+            json={"wallet_address": "G" + "A" * 55},
+            headers=_auth("token-amina"),
+        )
+    assert reply.status_code == 401
 
 
 def test_testnet_payments_admin_only() -> None:
@@ -581,12 +611,15 @@ def test_testnet_payments_needs_credentials() -> None:
 
 
 def test_testnet_payments_sends_to_five() -> None:
-    """The admin can send small Testnet payments to five usernames.
-    Each one is looked up and paid, and the payment ids come back."""
+    """The admin can send small Testnet payments to five registered
+    usernames. Each one must have signed in first, so the server
+    knows their uid and wallet address. Pi offers no username
+    lookup, so an unregistered name fails cleanly."""
     import app.main as main_mod
+    from app import users
 
-    def _lookup(username, api_key=None, api_base=None):
-        return {"uid": f"uid-{username}", "wallet_address": f"G{username.upper()}"}
+    for name in ["amina", "bola", "chidi", "david", "emeka"]:
+        users.register_user(f"uid-{name}", name, "G" + "B" * 55)
 
     def _pay(to_address, amount, memo, uid, **kwargs):
         assert kwargs.get("network") == "testnet"
@@ -596,9 +629,8 @@ def test_testnet_payments_sends_to_five() -> None:
     main_mod.TESTNET_API_KEY = "testnet-key"
     main_mod.TESTNET_WALLET_SEED = "S-testnet-seed"
     try:
-        with (
-            patch("app.main.pi_payments.lookup_user", side_effect=_lookup),
-            patch("app.main.pi_payments.create_app_payment", side_effect=_pay),
+        with patch(
+            "app.main.pi_payments.create_app_payment", side_effect=_pay
         ):
             reply = client.post(
                 "/api/admin/testnet-payments",
@@ -616,6 +648,28 @@ def test_testnet_payments_sends_to_five() -> None:
     assert len(results) == 5
     assert all(r["ok"] for r in results)
     assert results[0]["payment_id"] == "pay-testnet-uid-amina"
+
+
+def test_testnet_payments_needs_signin() -> None:
+    """A username that never signed in cannot be paid: the server
+    has no uid or wallet address for them, and Pi offers no lookup."""
+    import app.main as main_mod
+
+    main_mod.TESTNET_API_KEY = "testnet-key"
+    main_mod.TESTNET_WALLET_SEED = "S-testnet-seed"
+    try:
+        reply = client.post(
+            "/api/admin/testnet-payments",
+            json={"recipients": ["ghostuser"], "amount_pi": 0.01},
+            headers=_auth("token-admin"),
+        )
+    finally:
+        main_mod.TESTNET_API_KEY = ""
+        main_mod.TESTNET_WALLET_SEED = ""
+    assert reply.status_code == 200
+    result = reply.json()["results"][0]
+    assert result["ok"] is False
+    assert "signed in" in result["error"]
 
 
 def test_testnet_payments_capped() -> None:
