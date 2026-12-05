@@ -207,11 +207,24 @@ def create_app_payment(
                         if isinstance(stuck_tx, dict)
                         else None
                     )
-                    _complete_stuck_payment(
-                        base, headers, str(stuck_id), str(stuck_from),
-                        str(stuck_to), float(stuck_amount), memo,
-                        seed, net, linked_txid=linked,
-                    )
+                    try:
+                        _complete_stuck_payment(
+                            base, headers, str(stuck_id), str(stuck_from),
+                            str(stuck_to), float(stuck_amount), memo,
+                            seed, net, linked_txid=linked,
+                        )
+                    except ValueError:
+                        # The stuck payment will not complete
+                        # with any transaction Pi was given, so
+                        # cancel it and let the new payment be
+                        # created cleanly. The Pi already sent
+                        # on chain stays in the recipient's
+                        # wallet; the cancel only clears Pi's
+                        # record so it stops blocking new
+                        # payments.
+                        cancel_payment_by_id(
+                            str(stuck_id), key, net
+                        )
                     continue
         # Include the Platform API's own error text, so a 400
         # says why it was rejected instead of just the status.
@@ -433,6 +446,27 @@ def _complete_payment(
             f"could not complete payment on the Pi Platform API: "
             f"{done.status_code} {detail}"
         )
+
+
+def cancel_payment_by_id(
+    payment_id: str,
+    api_key: str,
+    network: str = "testnet",
+) -> dict:
+    """Cancel one Pi payment. Returns the updated payment
+    record. Raises ValueError when Pi refuses the cancel."""
+    base = PI_API_BASE
+    headers = {"Authorization": f"Key {api_key}"}
+    url = f"{base}/v2/payments/{payment_id}/cancel"
+    with httpx.Client(timeout=20) as client:
+        reply = client.post(url, headers=headers, json={})
+    if reply.status_code not in (200, 201):
+        detail = reply.text[:300]
+        raise ValueError(
+            f"could not cancel payment {payment_id}: "
+            f"{reply.status_code} {detail}"
+        )
+    return reply.json()
 
 
 def complete_payment_by_id(
