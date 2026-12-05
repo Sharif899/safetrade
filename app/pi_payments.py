@@ -197,9 +197,10 @@ def create_app_payment(
             if err.get("error") == "ongoing_payment_found":
                 stuck = err.get("payment") or {}
                 stuck_id = stuck.get("identifier")
+                stuck_from = stuck.get("from_address")
                 stuck_to = stuck.get("to_address")
                 stuck_amount = stuck.get("amount")
-                if stuck_id and stuck_to and stuck_amount:
+                if stuck_id and stuck_from and stuck_to and stuck_amount:
                     stuck_tx = stuck.get("transaction") or {}
                     linked = (
                         stuck_tx.get("txid")
@@ -207,9 +208,9 @@ def create_app_payment(
                         else None
                     )
                     _complete_stuck_payment(
-                        base, headers, str(stuck_id), str(stuck_to),
-                        float(stuck_amount), memo, seed, net,
-                        linked_txid=linked,
+                        base, headers, str(stuck_id), str(stuck_from),
+                        str(stuck_to), float(stuck_amount), memo,
+                        seed, net, linked_txid=linked,
                     )
                     continue
         # Include the Platform API's own error text, so a 400
@@ -232,10 +233,67 @@ def create_app_payment(
     return str(payment_id)
 
 
+def _earliest_linked_txid(
+    from_address: str, to_address: str, amount: float, net: str
+) -> str | None:
+    """Find the earliest blockchain transaction that paid the
+    given amount from the given wallet to the given wallet, by
+    reading the public ledger. Pi links a payment to the first
+    transaction it sees, so the earliest one is the one a
+    completion must use. Returns the transaction hash or None
+    when none is found. Raises ValueError only on a ledger
+    read failure."""
+    horizon = (
+        "https://api.testnet.minepi.com"
+        if net == "testnet"
+        else "https://api.mainnet.minepi.com"
+    )
+    url = (
+        f"{horizon}/accounts/{to_address}/transactions"
+        "?limit=20&order=asc"
+    )
+    with httpx.Client(timeout=20) as client:
+        reply = client.get(url)
+    if reply.status_code != 200:
+        return None
+    try:
+        records = reply.json().get("_embedded", {}).get("records", [])
+    except ValueError:
+        return None
+    for tx in records:
+        if not tx.get("successful"):
+            continue
+        ops_url = tx.get("_links", {}).get("operations", {}).get("href")
+        if not ops_url:
+            continue
+        with httpx.Client(timeout=20) as client:
+            ops = client.get(ops_url)
+        if ops.status_code != 200:
+            continue
+        try:
+            op_records = ops.json().get("_embedded", {}).get("records", [])
+        except ValueError:
+            continue
+        for op in op_records:
+            if op.get("type") != "payment":
+                continue
+            if op.get("from") != from_address:
+                continue
+            if op.get("to") != to_address:
+                continue
+            try:
+                if float(op.get("amount", "0")) == amount:
+                    return tx.get("hash")
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def _complete_stuck_payment(
     base: str,
     headers: dict,
     payment_id: str,
+    from_address: str,
     to_address: str,
     amount: float,
     memo: str,
@@ -246,11 +304,14 @@ def _complete_stuck_payment(
     """Complete a payment that is stuck ongoing. When Pi already
     has a blockchain transaction linked to it, complete with
     that transaction; Pi refuses a completion with a different
-    one. The linked transaction is read from Pi itself (the
-    payment record), falling back to the one in the refusal,
-    and only when Pi reports none is a fresh transaction
-    submitted. Raises ValueError when completion fails."""
+    one. The linked transaction is read from Pi itself, then
+    from the public ledger (Pi links the earliest transaction
+    it sees), and only when neither reports one is a fresh
+    transaction submitted. Raises ValueError when completion
+    fails."""
     txid = linked_txid or _linked_txid(base, headers, payment_id)
+    if txid is None:
+        txid = _earliest_linked_txid(from_address, to_address, amount, net)
     if txid is None:
         txid = _submit_on_chain(
             payment_id, to_address, amount, memo, seed, net
