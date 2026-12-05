@@ -85,7 +85,7 @@ class _SecurityHeaders(BaseHTTPMiddleware):
         reply.headers["content-security-policy"] = (
             "default-src 'self'; "
             "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com; "
-            "connect-src 'self' https://api.minepi.com https://sdk.minepi.com; "
+            "connect-src 'self' https://socialchain.app https://api.minepi.com https://sdk.minepi.com; "
             "script-src 'self' https://sdk.minepi.com; "
             "style-src 'self'; img-src 'self' data:; "
             "base-uri 'self'; form-action 'self'"

@@ -110,6 +110,25 @@ def test_health() -> None:
     assert reply.json()["service"] == "safetrade"
 
 
+def test_csp_allows_pi_auth_backend() -> None:
+    """Regression test for the Sandbox sign-in failure (5 Dec 2026).
+    The Pi SDK's authenticate flow connects to socialchain.app, Pi's
+    auth backend. SafeTrade's CSP did not allow it, so Pi.authenticate
+    failed with "Authentication failed" even after the user tapped
+    Allow. PioneerDesk's CSP allows it and signs in fine."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    resp = TestClient(app).get("/health")
+    csp = resp.headers.get("content-security-policy", "")
+    assert "https://socialchain.app" in csp
+    assert "connect-src" in csp
+    # the socialchain host must be inside the connect-src directive
+    connect = csp.split("connect-src", 1)[1].split(";", 1)[0]
+    assert "https://socialchain.app" in connect
+
+
 def test_signin_uses_sandbox_aware_sdk() -> None:
     """Regression test for the Sandbox sign-in failure (5 Dec 2026).
     The Staging app runs inside the Pi Sandbox iframe, so the SDK
