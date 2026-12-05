@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy — SafeTrade</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="policy">
+  <header>
+    <h1>SafeTrade privacy policy</h1>
+    <p class="tagline">Effective 5 December 2026. Written in plain language.</p>
+  </header>
+
+  <p>SafeTrade is a peer to peer Pi marketplace with escrow, built for
+  the Pi Next hackathon by Sherif Olabode. This policy says what
+  SafeTrade collects, what it does with it, and what it never collects.</p>
+
+  <section aria-labelledby="collect-heading">
+    <h2 id="collect-heading">What SafeTrade collects</h2>
+    <ul>
+      <li>Your Pi username, when you sign in with Pi. This is how a
+      listing knows its seller and a trade knows its buyer.</li>
+      <li>The listings you create: title, description, and price in Pi.</li>
+      <li>The trades you take part in: the trade id, the price, the
+      status, and the Pi payment identifiers for the escrow deposit
+      and the release or refund. The payment identifiers let anyone
+      verify the Pi movement on the Pi blockchain.</li>
+      <li>A dispute reason, only if you open a dispute.</li>
+      <li>An audit log of trade state changes: the time, the Pi
+      username that made the change, and the old and new status.
+      This log exists so a disputed trade can be checked after the fact.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="never-heading">
+    <h2 id="never-heading">What SafeTrade NEVER collects</h2>
+    <ul>
+      <li>Your 24 word wallet passphrase or seed phrase. SafeTrade
+      never asks for it, never stores it, and never sends it anywhere.</li>
+      <li>Your Pi wallet seed. The seed that signs the escrow release
+      lives only in the server environment and is never shown to any user.</li>
+      <li>Your email address, phone number, or real world name.</li>
+      <li>Your location, contacts, or messages with other users.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="use-heading">
+    <h2 id="use-heading">How the information is used</h2>
+    <ul>
+      <li>To run the escrow: to know who the buyer and seller are,
+      to hold the Pi until the buyer confirms, and to release or
+      refund it.</li>
+      <li>To resolve disputes: the admin reads the trade, the payment
+      identifiers, and the audit log, and then releases or refunds the Pi.</li>
+      <li>To verify payments: the server checks each payment against
+      the Pi Platform API before any trade state changes.</li>
+      <li>Nothing is sold, shared with advertisers, or used for
+      tracking. There is no analytics, no advertising, and no third
+      party tracker.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="keep-heading">
+    <h2 id="keep-heading">How long it is kept</h2>
+    <p>Trade records and the audit log are kept while SafeTrade runs,
+    because a trade that is disputed later needs its history. Listings
+    you cancel are marked cancelled and are no longer shown. If you
+    want a listing or a trade record removed, contact the developer
+    through the Pi Developer Console listing for SafeTrade.</p>
+  </section>
+
+  <section aria-labelledby="contact-heading">
+    <h2 id="contact-heading">Contact</h2>
+    <p>Questions about this policy can go to the developer through
+    the Pi Developer Console listing for SafeTrade.</p>
+  </section>
+
+  <footer>
+    <p><a href="/">Back to SafeTrade</a></p>
+  </footer>
+</main>
+</body>
+</html>

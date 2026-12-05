@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terms of service — SafeTrade</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="policy">
+  <header>
+    <h1>SafeTrade terms of service</h1>
+    <p class="tagline">Effective 5 December 2026. Written in plain language.</p>
+  </header>
+
+  <p>SafeTrade is a peer to peer Pi marketplace with escrow, built for
+  the Pi Next hackathon by Sherif Olabode. A seller lists an item or
+  service with a price in Pi. A buyer pays that Pi into escrow.
+  SafeTrade holds it until the buyer confirms receipt, and only then
+  releases it to the seller. These terms say what SafeTrade is for,
+  what you agree to when you use it, and what it does not do.</p>
+
+  <section aria-labelledby="use-heading">
+    <h2 id="use-heading">Using SafeTrade</h2>
+    <ul>
+      <li>You sign in with Pi only. There is no email or password account.</li>
+      <li>You may browse listings without signing in. Listing, buying,
+      delivering, confirming, and disputing all need a Pi sign in.</li>
+      <li>Listings must be honest. Describe the item or service
+      truthfully, state the price in Pi, and deliver what you listed.</li>
+      <li>Do not list anything illegal, anything you do not own or
+      cannot deliver, or anything that misleads buyers.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="escrow-heading">
+    <h2 id="escrow-heading">How escrow works</h2>
+    <ul>
+      <li>When a buyer pays, the Pi goes into the SafeTrade wallet
+      and is held in escrow. The seller cannot touch it until the
+      buyer confirms receipt.</li>
+      <li>When the buyer confirms receipt, SafeTrade releases the Pi
+      to the seller. That release is made by the server, never by a user.</li>
+      <li>If the buyer or the seller opens a dispute, the Pi stays
+      held. The admin reads the trade and decides: release to the
+      seller, or refund to the buyer. The admin decision is final.</li>
+      <li>If a paid trade is not delivered within 7 days, it expires.
+      An expired trade can only be refunded to the buyer.</li>
+      <li>Every payment is verified against the Pi Platform API
+      before any trade state changes, and every state change is
+      written to an audit log.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="your-heading">
+    <h2 id="your-heading">Your responsibilities</h2>
+    <ul>
+      <li>Never paste your 24 word wallet passphrase or seed phrase
+      into SafeTrade. SafeTrade will never ask for it, and if you
+      paste one by mistake it is never echoed back, never stored,
+      and never sent anywhere.</li>
+      <li>As a buyer, check the item when it arrives and confirm
+      receipt promptly. Do not confirm receipt for an item you have
+      not received.</li>
+      <li>As a seller, deliver what you listed, on time. If you
+      cannot deliver, say so and cancel before the buyer pays.</li>
+      <li>Do not try to bypass escrow, fake a payment, replay a
+      payment, or act on a trade that is not yours. SafeTrade checks
+      every action against the trade and the Pi Platform API.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="not-heading">
+    <h2 id="not-heading">What SafeTrade does not do</h2>
+    <ul>
+      <li>SafeTrade never asks for your passphrase and never will.</li>
+      <li>SafeTrade does not guarantee that a seller will deliver or
+      that an item matches its listing. Escrow protects the payment;
+      it cannot inspect a physical item.</li>
+      <li>SafeTrade does not give financial advice, and it does not
+      promise that any listing is genuine. Check the seller, the
+      listing, and the price before you pay.</li>
+      <li>SafeTrade charges no fee in this version. If a fee is ever
+      added, it will be shown on the listing before you pay.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="avail-heading">
+    <h2 id="avail-heading">Availability</h2>
+    <p>SafeTrade is provided as is, for the hackathon and for Pioneers.
+    It may change, pause, or stop without notice. The developer is not
+    liable for any loss from using it, including any loss from a trade
+    that goes wrong.</p>
+  </section>
+
+  <section aria-labelledby="changes-heading">
+    <h2 id="changes-heading">Changes</h2>
+    <p>If these terms change, the date at the top changes with it. The
+    current version always lives on this page.</p>
+  </section>
+
+  <section aria-labelledby="contact-heading">
+    <h2 id="contact-heading">Contact</h2>
+    <p>Questions about these terms can go to the developer through
+    the Pi Developer Console listing for SafeTrade.</p>
+  </section>
+
+  <footer>
+    <p><a href="/">Back to SafeTrade</a></p>
+  </footer>
+</main>
+</body>
+</html>

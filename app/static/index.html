@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SafeTrade — Buy and sell with Pi, safely</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="https://sdk.minepi.com/pi-sdk.js"></script>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <h1>SafeTrade</h1>
+    <p class="tagline">Buy and sell with Pi. The Pi stays in escrow until you say the deal is done.</p>
+  </header>
+
+  <section class="card" aria-labelledby="signin-heading">
+    <h2 id="signin-heading">Sign in with Pi</h2>
+    <p>Sign in to list an item, buy, or follow your trades. Listing and buying need a Pi account. Browsing works without signing in.</p>
+    <p id="who" class="who">Not signed in.</p>
+    <button id="signin" type="button">Sign in with Pi</button>
+  </section>
+
+  <section class="card warn" aria-labelledby="escrow-heading">
+    <h2 id="escrow-heading">How escrow protects you</h2>
+    <ol>
+      <li>A seller lists an item with a price in Pi.</li>
+      <li>A buyer pays that Pi into escrow. SafeTrade holds it. The seller cannot touch it yet.</li>
+      <li>The seller delivers. The buyer checks the item and confirms receipt.</li>
+      <li>Only then does SafeTrade release the Pi to the seller.</li>
+      <li>If anything goes wrong, either side opens a dispute and the Pi stays held until it is resolved.</li>
+    </ol>
+    <p><strong>SafeTrade never asks for your 24 word passphrase. Never share it with anyone.</strong></p>
+  </section>
+
+  <section class="card" aria-labelledby="list-heading">
+    <h2 id="list-heading">List an item for sale</h2>
+    <form id="list-form">
+      <label>Title
+        <input id="title" name="title" maxlength="120" required placeholder="e.g. Used phone, charger included">
+      </label>
+      <label>Description
+        <textarea id="description" name="description" maxlength="1000" rows="3" placeholder="Condition, what is included, delivery area"></textarea>
+      </label>
+      <label>Price in Pi
+        <input id="price" name="price" type="number" min="0.0000001" step="any" required placeholder="e.g. 10">
+      </label>
+      <button type="submit">Create listing</button>
+    </form>
+    <p id="list-msg" class="msg" role="status"></p>
+  </section>
+
+  <section class="card" aria-labelledby="browse-heading">
+    <h2 id="browse-heading">Open listings</h2>
+    <div id="listings"><p>Loading listings…</p></div>
+    <button id="refresh" type="button">Refresh listings</button>
+  </section>
+
+  <section class="card" aria-labelledby="trade-heading">
+    <h2 id="trade-heading">Follow a trade</h2>
+    <p>Paste a trade id to see its status and the actions open to you.</p>
+    <form id="trade-form">
+      <label>Trade id
+        <input id="trade-id" name="trade-id" placeholder="e.g. st-a1b2c3d4e5">
+      </label>
+      <button type="submit">Look up trade</button>
+    </form>
+    <div id="trade-out"></div>
+  </section>
+
+  <footer>
+    <p><a href="/privacy">Privacy policy</a> · <a href="/terms">Terms of service</a></p>
+    <p>SafeTrade is built for the Pi Next hackathon. Escrow payments run on Pi Mainnet.</p>
+  </footer>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

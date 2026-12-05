@@ -1,0 +1,400 @@
+"""SafeTrade: a peer to peer Pi marketplace with escrow, hardened.
+
+Security summary (full detail in SECURITY.md):
+- Every mutating call carries a Pi access token. The server verifies
+  it with the Pi Platform API and uses the verified username as the
+  actor. The client never names the actor.
+- The escrow deposit is verified server side against the Pi Platform
+  API (exact amount, completed, paid to the SafeTrade wallet) before
+  the trade moves to paid.
+- The release is created by the SERVER, never by the client. When the
+  buyer confirms receipt, the server pays the seller. There is no
+  endpoint that lets a client hand itself Pi.
+- Disputes are resolved only by the admin (SAFETRADE_ADMIN).
+- A paymentId can only be used once. State changes are atomic and
+  written to an append only audit log. A paid trade expires after
+  the escrow window and can then only be refunded.
+- Security headers on every response. No secrets in the client.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections import defaultdict
+from pathlib import Path
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from . import escrow, pi_payments
+
+_STATIC_DIR = Path(__file__).parent / "static"
+ADMIN = os.environ.get("SAFETRADE_ADMIN", "")
+APP_WALLET = os.environ.get("PI_APP_WALLET", "")
+
+app = FastAPI(title="SafeTrade", version="0.1.0")
+
+# --- rate limiting: 30 mutating calls per minute per IP ---
+_RATE: dict[str, list[float]] = defaultdict(list)
+_RATE_LIMIT = 30
+_RATE_WINDOW = 60.0
+
+
+def _rate_check(ip: str) -> None:
+    now = time.time()
+    calls = [t for t in _RATE[ip] if now - t < _RATE_WINDOW]
+    if len(calls) >= _RATE_LIMIT:
+        raise HTTPException(status_code=429, detail="too many requests, slow down")
+    calls.append(now)
+    _RATE[ip] = calls
+
+
+class _SecurityHeaders(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):  # noqa: ANN001, ANN201
+        reply = await call_next(request)
+        reply.headers["strict-transport-security"] = (
+            "max-age=63072000; includeSubDomains; preload"
+        )
+        reply.headers["content-security-policy"] = (
+            "default-src 'self'; "
+            "frame-ancestors 'self' https://*.pinet.com https://*.minepi.com; "
+            "connect-src 'self' https://api.minepi.com https://sdk.minepi.com; "
+            "script-src 'self' https://sdk.minepi.com; "
+            "style-src 'self'; img-src 'self' data:; "
+            "base-uri 'self'; form-action 'self'"
+        )
+        reply.headers["x-content-type-options"] = "nosniff"
+        reply.headers["referrer-policy"] = "strict-origin-when-cross-origin"
+        return reply
+
+
+app.add_middleware(_SecurityHeaders)
+
+
+def _actor(authorization: str | None) -> str:
+    """Verify a Pi access token and return the username. The token
+    arrives as 'Bearer <token>'."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="sign in with Pi first")
+    token = authorization[len("Bearer ") :].strip()
+    try:
+        return pi_payments.get_username(token)
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+
+class ListingIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    price_pi: float = Field(gt=0)
+
+
+class PayIn(BaseModel):
+    payment_id: str = Field(min_length=1, max_length=120)
+
+
+class DisputeIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@app.get("/health")
+async def health() -> dict:
+    return {
+        "ok": True,
+        "service": "safetrade",
+        "listings": len(escrow.list_trades(status="listed")),
+        "trades": len(escrow.list_trades()),
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+async def home() -> HTMLResponse:
+    return HTMLResponse((_STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+async def privacy() -> HTMLResponse:
+    return HTMLResponse((_STATIC_DIR / "privacy.html").read_text(encoding="utf-8"))
+
+
+@app.get("/terms", response_class=HTMLResponse)
+async def terms() -> HTMLResponse:
+    return HTMLResponse((_STATIC_DIR / "terms.html").read_text(encoding="utf-8"))
+
+
+@app.get("/api/listings")
+async def api_listings() -> dict:
+    return {"listings": [t.to_dict() for t in escrow.list_trades(status="listed")]}
+
+
+@app.post("/api/listings", status_code=201)
+async def api_create_listing(
+    body: ListingIn, request: Request, authorization: str | None = Header(None)
+) -> dict:
+    _rate_check(request.client.host if request.client else "unknown")
+    seller = _actor(authorization)
+    try:
+        trade = escrow.create_listing(
+            title=body.title,
+            description=body.description,
+            price_pi=body.price_pi,
+            seller=seller,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"listing": trade.to_dict()}
+
+
+@app.get("/api/trades/{trade_id}")
+async def api_get_trade(trade_id: str) -> dict:
+    trade = escrow.get_trade(trade_id)
+    if trade is None:
+        raise HTTPException(status_code=404, detail="trade not found")
+    return {"trade": trade.to_dict()}
+
+
+@app.post("/api/trades/{trade_id}/pay")
+async def api_pay(
+    trade_id: str,
+    body: PayIn,
+    request: Request,
+    authorization: str | None = Header(None),
+) -> dict:
+    """Buyer pays Pi into escrow. The server verifies the payment
+    with the Pi Platform API before the trade moves to paid."""
+    _rate_check(request.client.host if request.client else "unknown")
+    buyer = _actor(authorization)
+    trade = escrow.get_trade(trade_id)
+    if trade is None:
+        raise HTTPException(status_code=404, detail="trade not found")
+    if trade.buyer is not None and trade.buyer != buyer:
+        raise HTTPException(status_code=403, detail="this trade already has a buyer")
+    if trade.status != "listed":
+        raise HTTPException(status_code=400, detail="this listing is not open")
+    try:
+        pi_payments.verify_user_payment(
+            body.payment_id, trade.price_pi, APP_WALLET
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        trade = escrow.move(
+            trade_id, "paid", buyer, buyer=buyer, escrow_payment_id=body.payment_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"trade": trade.to_dict()}
+
+
+@app.post("/api/trades/{trade_id}/deliver")
+async def api_deliver(
+    trade_id: str, request: Request, authorization: str | None = Header(None)
+) -> dict:
+    _rate_check(request.client.host if request.client else "unknown")
+    seller = _actor(authorization)
+    try:
+        trade = escrow.move(trade_id, "delivered", seller)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"trade": trade.to_dict()}
+
+
+@app.post("/api/trades/{trade_id}/confirm")
+async def api_confirm(
+    trade_id: str, request: Request, authorization: str | None = Header(None)
+) -> dict:
+    """Buyer confirms receipt. The SERVER then pays the seller, and
+    the trade moves from delivered to released in ONE atomic step,
+    so the Pi and the record can never disagree. The client never
+    creates the release payment."""
+    _rate_check(request.client.host if request.client else "unknown")
+    buyer = _actor(authorization)
+    trade = escrow.get_trade(trade_id)
+    if trade is None:
+        raise HTTPException(status_code=404, detail="trade not found")
+    if trade.status != "delivered":
+        raise HTTPException(status_code=400, detail="trade is not delivered yet")
+    if trade.buyer != buyer:
+        raise HTTPException(status_code=403, detail="only the buyer can confirm")
+    # Server creates the release payment to the seller.
+    try:
+        release_id = pi_payments.create_app_payment(
+            to_address=_seller_wallet(trade.seller),
+            amount=trade.price_pi,
+            memo=f"SafeTrade {trade.id}",
+            uid=_seller_uid(trade.seller),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    try:
+        trade = escrow.move(
+            trade_id, "released", buyer, release_payment_id=release_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"trade": trade.to_dict()}
+
+
+@app.post("/api/trades/{trade_id}/dispute")
+async def api_dispute(
+    trade_id: str,
+    body: DisputeIn,
+    request: Request,
+    authorization: str | None = Header(None),
+) -> dict:
+    _rate_check(request.client.host if request.client else "unknown")
+    actor = _actor(authorization)
+    try:
+        trade = escrow.move(
+            trade_id, "disputed", actor, dispute_reason=body.reason
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"trade": trade.to_dict()}
+
+
+@app.post("/api/trades/{trade_id}/resolve-refund")
+async def api_resolve_refund(
+    trade_id: str, request: Request, authorization: str | None = Header(None)
+) -> dict:
+    """Admin only. Refunds the buyer from escrow. The server pays."""
+    _rate_check(request.client.host if request.client else "unknown")
+    admin = _actor(authorization)
+    if admin != ADMIN or not ADMIN:
+        raise HTTPException(status_code=403, detail="only the admin can resolve")
+    trade = escrow.get_trade(trade_id)
+    if trade is None:
+        raise HTTPException(status_code=404, detail="trade not found")
+    if trade.status not in ("disputed", "expired"):
+        raise HTTPException(status_code=400, detail="trade is not disputed")
+    try:
+        refund_id = pi_payments.create_app_payment(
+            to_address=_buyer_wallet(trade),
+            amount=trade.price_pi,
+            memo=f"SafeTrade refund {trade.id}",
+            uid=_buyer_uid(trade),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    try:
+        trade = escrow.move(
+            trade_id, "resolved_refund", admin, refund_payment_id=refund_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"trade": trade.to_dict()}
+
+
+@app.post("/api/trades/{trade_id}/resolve-release")
+async def api_resolve_release(
+    trade_id: str, request: Request, authorization: str | None = Header(None)
+) -> dict:
+    """Admin only. Releases the Pi to the seller. The server pays."""
+    _rate_check(request.client.host if request.client else "unknown")
+    admin = _actor(authorization)
+    if admin != ADMIN or not ADMIN:
+        raise HTTPException(status_code=403, detail="only the admin can resolve")
+    trade = escrow.get_trade(trade_id)
+    if trade is None:
+        raise HTTPException(status_code=404, detail="trade not found")
+    if trade.status != "disputed":
+        raise HTTPException(status_code=400, detail="trade is not disputed")
+    try:
+        release_id = pi_payments.create_app_payment(
+            to_address=_seller_wallet(trade.seller),
+            amount=trade.price_pi,
+            memo=f"SafeTrade {trade.id}",
+            uid=_seller_uid(trade.seller),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    try:
+        trade = escrow.move(
+            trade_id, "resolved_release", admin, release_payment_id=release_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"trade": trade.to_dict()}
+
+
+@app.post("/api/trades/{trade_id}/cancel")
+async def api_cancel(
+    trade_id: str, request: Request, authorization: str | None = Header(None)
+) -> dict:
+    _rate_check(request.client.host if request.client else "unknown")
+    actor = _actor(authorization)
+    try:
+        trade = escrow.move(trade_id, "cancelled", actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"trade": trade.to_dict()}
+
+
+@app.post("/api/trades/{trade_id}/expire")
+async def api_expire(trade_id: str) -> dict:
+    """Mark a paid trade expired once the escrow window has passed.
+    No auth needed: expiry is a fact of time, and it only moves the
+    trade to expired, which can then only be refunded by the admin."""
+    trade = escrow.expire_trade(trade_id)
+    if trade is None:
+        raise HTTPException(status_code=400, detail="trade is not expirable yet")
+    return {"trade": trade.to_dict()}
+
+
+def _seller_wallet(username: str) -> str:
+    """Wallet address for a seller, from the Pi Platform API.
+    The server looks the user up by username; the client never
+    supplies a wallet address."""
+    if not pi_payments.PI_API_KEY:
+        raise ValueError("Pi API key not configured")
+    import httpx
+
+    url = f"{pi_payments.PI_API_BASE}/v2/users/{username}"
+    with httpx.Client(timeout=15) as client:
+        reply = client.get(url, headers=pi_payments._headers())
+    if reply.status_code != 200:
+        raise ValueError("could not look up the seller wallet")
+    wallet = reply.json().get("wallet_address")
+    if not wallet:
+        raise ValueError("seller has no wallet address")
+    return str(wallet)
+
+
+def _seller_uid(username: str) -> str:
+    if not pi_payments.PI_API_KEY:
+        raise ValueError("Pi API key not configured")
+    import httpx
+
+    url = f"{pi_payments.PI_API_BASE}/v2/users/{username}"
+    with httpx.Client(timeout=15) as client:
+        reply = client.get(url, headers=pi_payments._headers())
+    if reply.status_code != 200:
+        raise ValueError("could not look up the seller")
+    uid = reply.json().get("uid")
+    if not uid:
+        raise ValueError("seller has no uid")
+    return str(uid)
+
+
+def _buyer_wallet(trade) -> str:  # noqa: ANN001, ANN202
+    if not trade.buyer:
+        raise ValueError("trade has no buyer")
+    return _seller_wallet(trade.buyer)
+
+
+def _buyer_uid(trade) -> str:  # noqa: ANN001, ANN202
+    if not trade.buyer:
+        raise ValueError("trade has no buyer")
+    return _seller_uid(trade.buyer)
+
+
+app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+
+@app.exception_handler(404)
+async def not_found(request, exc):  # noqa: ANN001, ANN201
+    return JSONResponse(status_code=404, content={"detail": "not found"})

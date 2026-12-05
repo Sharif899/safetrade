@@ -1,0 +1,171 @@
+"""Server side Pi Platform API calls for SafeTrade.
+
+Two rules govern this module:
+1. The Pi API key and the wallet seed live only in server env vars
+   (PI_NETWORK_API_KEY, PI_WALLET_SEED). They are never sent to the
+   client, never logged, and never committed.
+2. Nothing the client says about a payment is trusted. Every payment
+   is verified against the Pi Platform API before any Pi moves or any
+   trade state changes.
+
+Endpoints used (Pi Platform API):
+- GET  /v2/me                    verify a user access token -> username
+- GET  /v2/payments/{id}         verify a payment: amount, parties, status
+- POST /v2/payments              create an app to user payment
+- POST /v2/payments/{id}/complete  mark a payment complete with its txid
+
+The app to user payment is created and submitted by the SERVER only,
+signed with the wallet seed. The client never creates a release.
+"""
+
+from __future__ import annotations
+
+import os
+
+import httpx
+
+PI_API_BASE = os.environ.get("PI_API_BASE", "https://api.minepi.com")
+PI_API_KEY = os.environ.get("PI_NETWORK_API_KEY", "")
+PI_WALLET_SEED = os.environ.get("PI_WALLET_SEED", "")
+PI_APP_WALLET = os.environ.get("PI_APP_WALLET", "")
+PI_NETWORK = os.environ.get("PI_NETWORK", "mainnet")
+
+
+def _headers() -> dict:
+    return {"Authorization": f"Key {PI_API_KEY}"}
+
+
+def get_username(access_token: str) -> str:
+    """Verify a Pi user access token and return the Pi username.
+    Raises ValueError when the token is not valid."""
+    if not access_token:
+        raise ValueError("missing access token")
+    url = f"{PI_API_BASE}/v2/me"
+    with httpx.Client(timeout=15) as client:
+        reply = client.get(url, headers={"Authorization": f"Bearer {access_token}"})
+    if reply.status_code != 200:
+        raise ValueError("invalid Pi access token")
+    username = reply.json().get("username")
+    if not username:
+        raise ValueError("Pi account has no username")
+    return str(username)
+
+
+def verify_user_payment(
+    payment_id: str, expected_amount: float, expected_to: str
+) -> dict:
+    """Verify a user to app payment (the escrow deposit) against the
+    Pi Platform API. Returns the payment record. Raises ValueError
+    when the payment is not a completed payment of the exact amount
+    to the app wallet."""
+    if not PI_API_KEY:
+        raise ValueError("Pi API key not configured")
+    url = f"{PI_API_BASE}/v2/payments/{payment_id}"
+    with httpx.Client(timeout=15) as client:
+        reply = client.get(url, headers=_headers())
+    if reply.status_code != 200:
+        raise ValueError("payment not found")
+    payment = reply.json()
+    if payment.get("status", {}).get("developer_completed") is not True:
+        raise ValueError("payment is not completed")
+    amount = float(payment.get("amount", 0))
+    if abs(amount - expected_amount) > 0.0000001:
+        raise ValueError(
+            f"payment amount {amount} does not match price {expected_amount}"
+        )
+    to_address = payment.get("to_address", "")
+    if expected_to and to_address != expected_to:
+        raise ValueError("payment was not sent to the SafeTrade wallet")
+    return payment
+
+
+def create_app_payment(to_address: str, amount: float, memo: str, uid: str) -> str:
+    """Create an app to user payment (the escrow release or refund)
+    and submit it to the Pi blockchain, signed with the server wallet
+    seed. Returns the Pi payment identifier. Raises ValueError when
+    the server wallet is not configured or the payment fails.
+
+    This is the only way Pi leaves escrow, and it runs on the server.
+    """
+    if not PI_API_KEY:
+        raise ValueError("Pi API key not configured")
+    if not PI_WALLET_SEED:
+        raise ValueError("Pi wallet seed not configured")
+    if amount <= 0:
+        raise ValueError("amount must be more than 0 Pi")
+    # Step 1: create the payment on the Pi Platform API.
+    url = f"{PI_API_BASE}/v2/payments"
+    body = {
+        "payment": {
+            "amount": amount,
+            "memo": memo,
+            "metadata": {"app": "safetrade"},
+            "uid": uid,
+        }
+    }
+    with httpx.Client(timeout=20) as client:
+        reply = client.post(url, headers=_headers(), json=body)
+    if reply.status_code not in (200, 201):
+        raise ValueError(f"could not create payment: {reply.status_code}")
+    payment_id = reply.json().get("identifier")
+    if not payment_id:
+        raise ValueError("Pi API did not return a payment identifier")
+    # Step 2: submit the payment on chain, signed with the seed.
+    txid = _submit_on_chain(payment_id, to_address, amount, memo)
+    # Step 3: tell the Pi Platform API the payment is complete.
+    complete_url = f"{PI_API_BASE}/v2/payments/{payment_id}/complete"
+    with httpx.Client(timeout=20) as client:
+        done = client.post(complete_url, headers=_headers(), json={"txid": txid})
+    if done.status_code not in (200, 201):
+        raise ValueError("could not complete payment on the Pi Platform API")
+    return str(payment_id)
+
+
+def _submit_on_chain(
+    payment_id: str, to_address: str, amount: float, memo: str
+) -> str:
+    """Build, sign and submit the Stellar transaction that moves the
+    Pi from the app wallet to the recipient. Returns the txid."""
+    try:
+        from stellar_sdk import (  # type: ignore
+            Asset,
+            Keypair,
+            Memo,
+            Network,
+            Server,
+            TransactionBuilder,
+        )
+    except ImportError as exc:
+        raise ValueError("stellar-sdk is not installed") from exc
+    horizon = (
+        "https://api.mainnet.minepi.com"
+        if PI_NETWORK == "mainnet"
+        else "https://api.testnet.minepi.com"
+    )
+    network = (
+        Network.PI_MAINNET if PI_NETWORK == "mainnet" else Network.PI_TESTNET
+    )
+    keypair = Keypair.from_secret(PI_WALLET_SEED)
+    server = Server(horizon)
+    source = server.load_account(keypair.public_key)
+    tx = (
+        TransactionBuilder(
+            source_account=source,
+            network_passphrase=network.network_passphrase,
+            base_fee=100000,
+        )
+        .append_payment_op(
+            destination=to_address,
+            amount=str(amount),
+            asset=Asset.native(),
+        )
+        .add_text_memo(memo[:28])
+        .set_timeout(180)
+        .build()
+    )
+    tx.sign(keypair)
+    result = server.submit_transaction(tx)
+    txid = result.get("hash")
+    if not txid:
+        raise ValueError("Pi blockchain did not accept the payment")
+    return str(txid)
