@@ -46,6 +46,18 @@ TESTNET_WALLET_SEED = os.environ.get("PI_TESTNET_WALLET_SEED", "")
 
 app = FastAPI(title="SafeTrade", version="0.1.0")
 
+
+@app.exception_handler(Exception)
+async def _json_errors(request: Request, exc: Exception):  # noqa: ANN001, ANN201
+    """Return every unhandled error as JSON, never an HTML error
+    page. The admin panel reads JSON; a server error page makes
+    the frontend report a confusing parse failure instead of the
+    real reason, which is what hid the payment failures."""
+    return JSONResponse(
+        status_code=500,
+        content={"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+    )
+
 # --- rate limiting: 30 mutating calls per minute per IP ---
 _RATE: dict[str, list[float]] = defaultdict(list)
 _RATE_LIMIT = 30
