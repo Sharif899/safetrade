@@ -176,11 +176,14 @@ def create_app_payment(
     # at Pi but the chain submission or the completion did not
     # finish (for example the function timed out). Pi then refuses
     # every new payment until the stuck one is completed. So if
-    # creation answers ongoing_payment_found, ask Pi for the
-    # full list of incomplete payments and complete each one
-    # (using the blockchain transaction already linked to it
-    # when there is one), then create the new one. At most one
-    # retry, so a genuinely broken flow cannot loop forever.
+    # creation answers ongoing_payment_found, complete that stuck
+    # payment first, then create the new one. The stuck payment
+    # arrives in the error itself, with its identifier, recipient,
+    # amount, and the blockchain transaction already linked to
+    # it, if any. Pi's separate incomplete list is a user endpoint
+    # and comes back empty for an app to user server payment, so
+    # the error is the reliable source. At most one retry, so a
+    # genuinely broken flow cannot loop forever.
     for attempt in (1, 2):
         with httpx.Client(timeout=20) as client:
             reply = client.post(url, headers=headers, json=body)
@@ -192,10 +195,23 @@ def create_app_payment(
             except ValueError:
                 err = {}
             if err.get("error") == "ongoing_payment_found":
-                _complete_all_incomplete(
-                    key, seed, net, access_token=access_token
-                )
-                continue
+                stuck = err.get("payment") or {}
+                stuck_id = stuck.get("identifier")
+                stuck_to = stuck.get("to_address")
+                stuck_amount = stuck.get("amount")
+                if stuck_id and stuck_to and stuck_amount:
+                    stuck_tx = stuck.get("transaction") or {}
+                    linked = (
+                        stuck_tx.get("txid")
+                        if isinstance(stuck_tx, dict)
+                        else None
+                    )
+                    _complete_stuck_payment(
+                        base, headers, str(stuck_id), str(stuck_to),
+                        float(stuck_amount), memo, seed, net,
+                        linked_txid=linked,
+                    )
+                    continue
         # Include the Platform API's own error text, so a 400
         # says why it was rejected instead of just the status.
         detail = reply.text[:300].replace(key, "[key]")
@@ -214,6 +230,39 @@ def create_app_payment(
         base, headers, str(payment_id), dest, amount, memo, seed, net
     )
     return str(payment_id)
+
+
+def _complete_stuck_payment(
+    base: str,
+    headers: dict,
+    payment_id: str,
+    to_address: str,
+    amount: float,
+    memo: str,
+    seed: str,
+    net: str,
+    linked_txid: str | None = None,
+) -> None:
+    """Complete a payment that is stuck ongoing. When Pi already
+    has a blockchain transaction linked to it, complete with
+    that transaction; Pi refuses a completion with a different
+    one. Otherwise submit a fresh transaction and complete
+    with it. Raises ValueError when completion fails."""
+    if linked_txid:
+        txid = linked_txid
+    else:
+        txid = _submit_on_chain(
+            payment_id, to_address, amount, memo, seed, net
+        )
+    complete_url = f"{base}/v2/payments/{payment_id}/complete"
+    with httpx.Client(timeout=20) as client:
+        done = client.post(complete_url, headers=headers, json={"txid": txid})
+    if done.status_code not in (200, 201):
+        detail = done.text[:300]
+        raise ValueError(
+            f"could not complete stuck payment {payment_id}: "
+            f"{done.status_code} {detail}"
+        )
 
 
 def _complete_all_incomplete(
@@ -367,12 +416,12 @@ def _submit_on_chain(
     instead of hanging until the serverless function times out.
     (The SDK default retries three times with a 33 second post
     timeout, which alone can exceed the function limit.)
-    The Stellar transaction memo MUST be the Pi payment
-    identifier, not a human readable note. Pi links the on chain
-    transaction to the payment by reading that memo when the
-    payment is completed, so a different memo makes the
-    completion fail. The human readable memo lives only in the
-    Platform API payment record, never on chain."""
+    The Stellar transaction memo MUST match the memo stored on
+    the Pi payment record (the human readable note from the
+    create call). Pi verifies the on chain transaction against
+    the payment by that memo, so a different memo makes the
+    completion fail. The payment identifier is not the memo;
+    it identifies the payment in the complete URL instead."""
     try:
         from stellar_sdk import (  # type: ignore
             Asset,
@@ -411,7 +460,7 @@ def _submit_on_chain(
                 amount=str(amount),
                 asset=Asset.native(),
             )
-            .add_text_memo(payment_id)
+            .add_text_memo(memo[:28])
             .set_timeout(180)
             .build()
         )
