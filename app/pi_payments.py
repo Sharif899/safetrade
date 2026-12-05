@@ -259,7 +259,6 @@ def _submit_on_chain(
         from stellar_sdk import (  # type: ignore
             Asset,
             Keypair,
-            Network,
             Server,
             TransactionBuilder,
         )
@@ -273,9 +272,11 @@ def _submit_on_chain(
         if network_name == "mainnet"
         else "https://api.testnet.minepi.com"
     )
-    network = (
-        Network.PI_MAINNET if network_name == "mainnet" else Network.PI_TESTNET
-    )
+    # Pi is a Stellar fork with its own network passphrases.
+    # The stellar-sdk Network class has no Pi constants (there
+    # is no Network.PI_TESTNET), so use the passphrases as plain
+    # strings: "Pi Testnet" and "Pi Network".
+    passphrase = "Pi Network" if network_name == "mainnet" else "Pi Testnet"
     keypair = Keypair.from_secret(wallet_seed)
     client = RequestsClient(request_timeout=10, post_timeout=15, num_retries=1)
     server = Server(horizon, client=client)
@@ -284,7 +285,7 @@ def _submit_on_chain(
         tx = (
             TransactionBuilder(
                 source_account=source,
-                network_passphrase=network.network_passphrase,
+                network_passphrase=passphrase,
                 base_fee=100000,
             )
             .append_payment_op(
