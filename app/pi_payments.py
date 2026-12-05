@@ -231,8 +231,19 @@ def _complete_payment(
     net: str,
 ) -> None:
     """Submit the Stellar transaction for a payment and mark it
-    complete at Pi. Raises ValueError when either step fails."""
-    txid = _submit_on_chain(payment_id, to_address, amount, memo, seed, net)
+    complete at Pi. Raises ValueError when either step fails.
+    Pi links a payment to the first blockchain transaction it
+    sees for it, and refuses a completion with a different
+    transaction. So before submitting, ask Pi whether this
+    payment already has a transaction linked; if it does, use
+    that transaction to complete instead of sending another
+    one. This is what unblocks a payment that a previous
+    attempt already paid on chain but never completed."""
+    txid = _linked_txid(base, headers, payment_id)
+    if txid is None:
+        txid = _submit_on_chain(
+            payment_id, to_address, amount, memo, seed, net
+        )
     complete_url = f"{base}/v2/payments/{payment_id}/complete"
     with httpx.Client(timeout=20) as client:
         done = client.post(complete_url, headers=headers, json={"txid": txid})
@@ -244,6 +255,24 @@ def _complete_payment(
             f"could not complete payment on the Pi Platform API: "
             f"{done.status_code} {detail}"
         )
+
+
+def _linked_txid(base: str, headers: dict, payment_id: str) -> str | None:
+    """Return the blockchain transaction already linked to a
+    payment, or None when the payment has no transaction yet.
+    Pi records the transaction on the payment once it sees it
+    on chain, under transaction.txid."""
+    url = f"{base}/v2/payments/{payment_id}"
+    with httpx.Client(timeout=20) as client:
+        reply = client.get(url, headers=headers)
+    if reply.status_code not in (200, 201):
+        return None
+    try:
+        record = reply.json()
+    except ValueError:
+        return None
+    tx = record.get("transaction") or {}
+    return tx.get("txid") or None
 
 
 def _submit_on_chain(
