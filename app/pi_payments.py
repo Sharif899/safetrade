@@ -174,7 +174,12 @@ def create_app_payment(
     with httpx.Client(timeout=20) as client:
         reply = client.post(url, headers=headers, json=body)
     if reply.status_code not in (200, 201):
-        raise ValueError(f"could not create payment: {reply.status_code}")
+        # Include the Platform API's own error text, so a 400
+        # says why it was rejected instead of just the status.
+        detail = reply.text[:300].replace(key, "[key]")
+        raise ValueError(
+            f"could not create payment: {reply.status_code} {detail}"
+        )
     record = reply.json()
     payment_id = record.get("identifier")
     if not payment_id:
