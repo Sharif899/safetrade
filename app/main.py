@@ -396,7 +396,13 @@ async def api_pay(
     """Buyer pays Pi into escrow. The server verifies the payment
     with the Pi Platform API before the trade moves to paid."""
     _rate_check(request.client.host if request.client else "unknown")
-    buyer = _actor(authorization)
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="sign in with Pi first")
+    try:
+        me = _verify_token(authorization[len("Bearer ") :].strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    buyer = me["username"]
     trade = escrow.get_trade(trade_id)
     if trade is None:
         raise HTTPException(status_code=404, detail="trade not found")
@@ -411,7 +417,8 @@ async def api_pay(
         raise HTTPException(status_code=503, detail="SafeTrade wallet not configured")
     try:
         pi_payments.verify_user_payment(
-            body.payment_id, trade.price_pi, APP_WALLET
+            body.payment_id, trade.price_pi, APP_WALLET,
+            expected_user_uid=me["uid"],
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

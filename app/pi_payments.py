@@ -21,6 +21,7 @@ signed with the wallet seed. The client never creates a release.
 from __future__ import annotations
 
 import os
+from urllib.parse import quote
 
 import httpx
 
@@ -82,24 +83,41 @@ def get_username(access_token: str, network: str | None = None) -> str:
 
 
 def verify_user_payment(
-    payment_id: str, expected_amount: float, expected_to: str
+    payment_id: str,
+    expected_amount: float,
+    expected_to: str,
+    expected_user_uid: str | None = None,
 ) -> dict:
     """Verify a user to app payment (the escrow deposit) against the
     Pi Platform API. Returns the payment record. Raises ValueError
-    when the payment is not a completed payment of the exact amount
-    to the app wallet."""
+    when the payment is not a completed, uncancelled user_to_app
+    payment of the exact amount to the app wallet, made by the
+    expected payer. Binding the payer matters: without it, anyone
+    who learns another buyer's unused payment identifier could
+    claim that deposit as their own and take the goods."""
     if not PI_API_KEY:
         raise ValueError("Pi API key not configured")
     if not expected_to:
         raise ValueError("SafeTrade wallet not configured")
-    url = f"{PI_API_BASE}/v2/payments/{payment_id}"
+    url = f"{PI_API_BASE}/v2/payments/{quote(payment_id, safe='')}"
     with httpx.Client(timeout=15) as client:
         reply = client.get(url, headers=_headers())
     if reply.status_code != 200:
         raise ValueError("payment not found")
     payment = reply.json()
-    if payment.get("status", {}).get("developer_completed") is not True:
+    if not isinstance(payment, dict):
+        raise ValueError("payment not found")
+    status = payment.get("status") or {}
+    if status.get("developer_completed") is not True:
         raise ValueError("payment is not completed")
+    if status.get("cancelled") or status.get("user_cancelled"):
+        raise ValueError("payment was cancelled")
+    if payment.get("direction") != "user_to_app":
+        raise ValueError("payment is not a user to app payment")
+    if expected_user_uid and str(payment.get("user_uid") or "") != str(
+        expected_user_uid
+    ):
+        raise ValueError("payment was not made by this buyer")
     amount = float(payment.get("amount", 0))
     if abs(amount - expected_amount) > 0.0000001:
         raise ValueError(
@@ -207,12 +225,27 @@ def create_app_payment(
                         if isinstance(stuck_tx, dict)
                         else None
                     )
+                    same_payout = (
+                        stuck.get("memo") == memo
+                        and abs(float(stuck_amount) - amount) <= 0.0000001
+                        and (
+                            (uid is not None
+                             and str(stuck.get("user_uid") or "") == str(uid))
+                            or stuck_to == to_address
+                        )
+                    )
                     try:
                         _complete_stuck_payment(
                             base, headers, str(stuck_id), str(stuck_from),
                             str(stuck_to), float(stuck_amount), memo,
                             seed, net, linked_txid=linked,
                         )
+                        if same_payout:
+                            # This stuck payment IS the payout being
+                            # retried (its memo names the trade).
+                            # Completing it settles the trade; creating
+                            # a fresh payment would pay twice.
+                            return str(stuck_id)
                     except ValueError:
                         # The stuck payment will not complete
                         # with any transaction Pi was given, so
@@ -240,9 +273,24 @@ def create_app_payment(
     if not dest:
         raise ValueError("Pi API did not return a recipient address")
     # Step 2 and 3: submit on chain, then tell Pi it is complete.
-    _complete_payment(
-        base, headers, str(payment_id), dest, amount, memo, seed, net
-    )
+    try:
+        _complete_payment(
+            base, headers, str(payment_id), dest, amount, memo, seed, net
+        )
+    except ValueError:
+        # Ambiguous failure: the chain payment may have landed and
+        # Pi may have completed it even though the reply was lost.
+        # Ask Pi before raising, because the caller rolls the trade
+        # back for a retry and a retry must not pay a second time.
+        with httpx.Client(timeout=20) as client:
+            check = client.get(
+                f"{base}/v2/payments/{quote(str(payment_id), safe='')}",
+                headers=headers,
+            )
+        record = check.json() if check.status_code == 200 else {}
+        if (record.get("status") or {}).get("developer_completed") is True:
+            return str(payment_id)
+        raise
     return str(payment_id)
 
 

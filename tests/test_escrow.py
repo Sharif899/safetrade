@@ -42,7 +42,7 @@ def _username(token: str, network: str | None = None) -> str:
     return TOKENS[token]
 
 
-def _verify(payment_id: str, amount: float, to: str) -> dict:
+def _verify(payment_id: str, amount: float, to: str, expected_user_uid=None) -> dict:
     if payment_id == "pay-fake":
         raise ValueError("payment is not completed")
     if payment_id == "pay-wrong-amount":
@@ -95,6 +95,10 @@ def _mock_pi():
     main_mod._RATE.clear()
     with (
         patch("app.main.pi_payments.get_username", side_effect=_username),
+        patch("app.main.pi_payments.get_me",
+              side_effect=lambda token, network=None: {
+                  "uid": f"uid-{_username(token, network)}",
+                  "username": _username(token, network)}),
         patch("app.main.pi_payments.verify_user_payment", side_effect=_verify),
         patch("app.main.pi_payments.create_app_payment", side_effect=_create_app),
         patch("app.main._seller_wallet", return_value="GSELLER"),

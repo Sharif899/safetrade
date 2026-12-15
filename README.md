@@ -71,9 +71,9 @@ Environment variables:
 .venv/bin/python -m pytest tests/ -q
 ```
 
-31 tests, all security focused. Each one is an attack a real attacker
+48 tests, all security focused. Each one is an attack a real attacker
 would try, and all of them must fail except the honest happy path.
-The first 17 cover the obvious attacks. The next 14 cover the ones
+The first 17 cover the obvious attacks. The next ones cover the ones
 an attacker thinks of after the first 17: a paid trade cancelled to
 lock the Pi, two confirms racing to pay the seller twice, a NaN price
 defeating the amount check, a missing app wallet bypassing verification,

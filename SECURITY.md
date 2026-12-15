@@ -58,3 +58,9 @@ There are 31 tests. The first 17 cover the obvious attacks. The next
   one admin and a second approval for large releases.
 - Rate limiting is in memory per process. Behind multiple serverless
   instances it should move to a shared store.
+- On Vercel the JSON stores live in /tmp, which is per serverless
+  instance: locks and payment reuse checks do not span instances and
+  records can be lost on a cold start. Before real Mainnet money, the
+  stores must move to a shared database with row locking. Until then
+  the payout memo naming the trade plus Pi's one ongoing payment rule
+  is the guard against a double release.
