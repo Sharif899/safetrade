@@ -1,5 +1,11 @@
 # SafeTrade
 
+[![CI](https://github.com/Sharif899/safetrade/actions/workflows/ci.yml/badge.svg)](https://github.com/Sharif899/safetrade/actions/workflows/ci.yml)
+
+Live: https://safetrade-eight.vercel.app
+
+Tests: 48 passed.
+
 Buy and sell with Pi, safely. A peer to peer Pi marketplace with escrow.
 
 A seller lists an item with a price in Pi. A buyer pays that Pi into
@@ -85,3 +91,7 @@ leaving a trade stuck.
 FastAPI, Pi Auth, Pi payments (user to app for escrow, app to user
 for release and refund), JSON file store with an audit log. Deployed
 on Vercel.
+
+## Licence
+
+MIT. See LICENSE.
