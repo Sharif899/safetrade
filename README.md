@@ -1,18 +1,27 @@
 # SafeTrade
 
+![SafeTrade cover](assets/cover.svg)
+
 [![CI](https://github.com/Sharif899/safetrade/actions/workflows/ci.yml/badge.svg)](https://github.com/Sharif899/safetrade/actions/workflows/ci.yml)
 
-Live: https://safetrade-eight.vercel.app
+**Buy and sell with Pi, safely. Escrow holds the Pi until the deal is done.**
 
-Tests: 48 passed.
+**Live: https://safetrade-eight.vercel.app**
 
-Buy and sell with Pi, safely. A peer to peer Pi marketplace with escrow.
+| Proof | Verified value |
+|---|---|
+| Automated tests | 48 security focused tests in the suite |
+| Release path | Server only, never the client |
+| Payment verification | Pi Platform API, server side, before any state change |
+| Audit trail | Append only log, atomic state changes |
 
-A seller lists an item with a price in Pi. A buyer pays that Pi into
-escrow. SafeTrade holds it. The seller delivers. The buyer checks the
-item and confirms receipt. Only then does SafeTrade release the Pi to
-the seller. If anything goes wrong, either side opens a dispute and
-the Pi stays held until the admin resolves it.
+## Judge route
+
+1. Open the live app above and sign in with Pi.
+2. Create a listing as a seller, then buy it from a second account.
+3. Watch the Pi sit in escrow until delivery is confirmed.
+4. Open a dispute on a test trade and see the Pi stay held for admin resolution.
+5. Read [SECURITY.md](SECURITY.md) for the full threat model, then run the test suite below.
 
 Built for the Pi Next hackathon by Sherif Olabode.
 
@@ -85,6 +94,31 @@ lock the Pi, two confirms racing to pay the seller twice, a NaN price
 defeating the amount check, a missing app wallet bypassing verification,
 a crafted username walking the Pi API path, and a failed payment
 leaving a trade stuck.
+
+
+## Architecture
+
+```mermaid
+flowchart LR
+  A[Buyer pays into escrow] --> B[Server verifies with Pi API]
+  B --> C[Pi held by SafeTrade]
+  C --> D[Seller delivers]
+  D --> E[Buyer confirms receipt]
+  E --> F[Server releases Pi to seller]
+  C --> G[Dispute holds Pi for admin]
+```
+
+| File | Role |
+|---|---|
+| `app/main.py` | FastAPI app, routes, security headers |
+| `app/escrow.py` | Escrow state machine and audit log |
+| `app/pi_payments.py` | Pi payment verification and release |
+| `app/users.py` | Pi authenticated users |
+| `tests/` | 48 attack focused tests |
+
+## Honest limits
+
+Before real Mainnet money at scale, the trade store needs a shared database with row locking instead of a per instance file store. Dispute resolution is admin mediated by design, so response time depends on the admin. The app wallet must be verified against the connected outgoing wallet before large value moves.
 
 ## Stack
 

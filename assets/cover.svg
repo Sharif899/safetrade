@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#022c22"/><stop offset=".55" stop-color="#10b981"/><stop offset="1" stop-color="#facc15"/></linearGradient>
+<radialGradient id="r" cx=".78" cy=".3" r=".55"><stop offset="0" stop-color="#ffffff" stop-opacity=".55"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient></defs>
+<rect width="1280" height="640" fill="url(#g)"/><rect width="1280" height="640" fill="url(#r)"/>
+<circle cx="1030" cy="190" r="150" fill="none" stroke="#ffffff" stroke-opacity=".45" stroke-width="3"/>
+<circle cx="1030" cy="190" r="105" fill="#ffffff" fill-opacity=".14" stroke="#ffffff" stroke-opacity=".6" stroke-width="2"/>
+<ellipse cx="1030" cy="190" rx="230" ry="62" fill="none" stroke="#facc15" stroke-width="8" transform="rotate(-18 1030 190)"/>
+<circle cx="180" cy="110" r="5" fill="#fff"/><circle cx="420" cy="80" r="4" fill="#fff"/><circle cx="700" cy="130" r="6" fill="#fff"/><circle cx="240" cy="500" r="5" fill="#fff"/><circle cx="620" cy="540" r="4" fill="#fff"/>
+<text x="84" y="318" font-family="Arial, Helvetica, sans-serif" font-size="104" font-weight="900" fill="#000000" fill-opacity=".35">SafeTrade</text>
+<text x="78" y="310" font-family="Arial, Helvetica, sans-serif" font-size="104" font-weight="900" fill="#ffffff">SafeTrade</text>
+<text x="84" y="386" font-family="Arial, Helvetica, sans-serif" font-size="38" font-weight="700" fill="#ffffff" fill-opacity=".92">Buy and sell with Pi, safely</text>
+<rect x="84" y="424" width="220" height="10" rx="5" fill="#facc15"/>
+</svg>
