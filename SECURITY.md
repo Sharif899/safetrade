@@ -3,8 +3,9 @@
 SafeTrade holds real Pi in escrow. If it is hacked, real Pi is stolen.
 This document states the threat model and the controls that answer it.
 Nothing here is a claim; every control has a test in tests/test_escrow.py.
-There are 31 tests. The first 17 cover the obvious attacks. The next
-14 cover the attacks an attacker thinks of after the first 17.
+There are 48 tests. The first 17 cover the obvious attacks. The next
+14 cover the attacks an attacker thinks of after the first 17, and the
+remaining 17 cover later hardening and regression cases.
 
 ## Threat model
 
